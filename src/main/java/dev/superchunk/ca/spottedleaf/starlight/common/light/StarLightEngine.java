@@ -265,9 +265,23 @@ public abstract class StarLightEngine {
     // A/B (dev.superchunk.worldgen.LightTiming) turns some off for one update; each kill switch removes one.
     public static final int FAST_PALETTE_SKIPS = 1; // the reads the palette flags make unnecessary
     public static final int FAST_SKY_COLUMNS = 2; // SkyStarLightEngine#dropColumnNoOps
+    public static final int FAST_EDGE_ROWS = 4; // #edgeRowsToSkip
     public static final int FAST_DEFAULT =
             ("false".equals(System.getProperty("superchunk.lighting.paletteSkips")) ? 0 : FAST_PALETTE_SKIPS)
-            | ("false".equals(System.getProperty("superchunk.lighting.skyColumns")) ? 0 : FAST_SKY_COLUMNS);
+            | ("false".equals(System.getProperty("superchunk.lighting.skyColumns")) ? 0 : FAST_SKY_COLUMNS)
+            | ("false".equals(System.getProperty("superchunk.lighting.edgeRows")) ? 0 : FAST_EDGE_ROWS);
+    // -Dsuperchunk.lighting.edgeRows.verify=true: rows the test would skip are checked in full anyway and counted
+    public static final boolean EDGE_ROWS_VERIFY = Boolean.getBoolean("superchunk.lighting.edgeRows.verify");
+    public static final java.util.concurrent.atomic.LongAdder EDGE_ROWS_SEEN = new java.util.concurrent.atomic.LongAdder();
+    public static final java.util.concurrent.atomic.LongAdder EDGE_ROWS_SKIPPED = new java.util.concurrent.atomic.LongAdder();
+    public static final java.util.concurrent.atomic.LongAdder EDGE_ROWS_WRONG = new java.util.concurrent.atomic.LongAdder();
+    static {
+        if (EDGE_ROWS_VERIFY) {
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> System.err.println("[SuperChunk-Lighting] edge rows: seen "
+                    + EDGE_ROWS_SEEN.sum() + ", the row test would skip " + EDGE_ROWS_SKIPPED.sum() + ", of those the full check disagreed on "
+                    + EDGE_ROWS_WRONG.sum()), "superchunk-edge-rows-report"));
+        }
+    }
     public int fastPaths = FAST_DEFAULT;
 
     protected static boolean mayEmitLight(final BlockState state) {
@@ -576,9 +590,22 @@ public abstract class StarLightEngine {
                 startX = chunkX << 4;
             }
 
+            // SuperChunk: the rows of this face whose 32 blocks need no look (see edgeRowsToSkip)
+            final int skipRows = (this.fastPaths & FAST_EDGE_ROWS) == 0 ? 0
+                    : this.edgeRowsToSkip(chunkX, chunkY, chunkZ, neighbourOffX, neighbourOffZ, currNibble, neighbourNibble);
+            if (EDGE_ROWS_VERIFY) {
+                EDGE_ROWS_SEEN.add(16);
+                EDGE_ROWS_SKIPPED.add(Integer.bitCount(skipRows));
+            }
+
             int centerDelayedChecks = 0;
             int neighbourDelayedChecks = 0;
             for (int currY = chunkY << 4, maxY = currY | 15; currY <= maxY; ++currY) {
+                final boolean skipRow = ((skipRows >>> (currY & 15)) & 1) != 0;
+                if (skipRow && !EDGE_ROWS_VERIFY) {
+                    continue;
+                }
+                final int delayedBefore = centerDelayedChecks + neighbourDelayedChecks;
                 for (int i = 0, currX = startX, currZ = startZ; i < 16; ++i, currX += incX, currZ += incZ) {
                     final int neighbourX = currX + neighbourOffX;
                     final int neighbourZ = currZ + neighbourOffZ;
@@ -606,6 +633,9 @@ public abstract class StarLightEngine {
                         this.chunkCheckDelayedUpdatesNeighbour[neighbourDelayedChecks++] = neighbourIndex;
                     }
                 }
+                if (skipRow && centerDelayedChecks + neighbourDelayedChecks != delayedBefore) {
+                    EDGE_ROWS_WRONG.increment(); // only reached with EDGE_ROWS_VERIFY: the row test was wrong about this row
+                }
             }
 
             final int currentChunkOffX = chunkX << 4;
@@ -630,6 +660,93 @@ public abstract class StarLightEngine {
                 }
             }
         }
+    }
+
+    /**
+     * SuperChunk: the rows (bit y) of one face between two sections where the edge check would find nothing, told
+     * from the stored light alone. {@link #checkChunkEdge} recomputes the level of the sixteen blocks on each side
+     * of the face in every row; this says for which rows all 32 answers are already known to equal what is stored.
+     *
+     * <p>A block's level is recomputed from its own emission and the levels of its six neighbours
+     * ({@code calculateLightValue}). When the block holds 0, emits nothing and all six neighbours hold 0, the
+     * answer is 0 whatever the block is: no neighbour can pass light on, so the block is never even read. A row is
+     * skipped on one side when that holds for its sixteen blocks, which takes: the row itself and the rows above
+     * and below it in the face layer (into the next section at y = 0 and 15), the same row one layer in, the same
+     * row across the face, the two blocks at the row's ends in the chunks to either side, and no light source in
+     * the row. In the sky engine a block that holds 15 is accepted without a look
+     * ({@code calculateLightValue} returns at once), so a row of sixteen 15s is skipped on that side too.
+     *
+     * <p>Everything here is read as {@code calculateLightValue} reads it (a section without storage is 0), so the
+     * test agrees with the full check by construction; {@code -Dsuperchunk.lighting.edgeRows.verify=true} runs the
+     * full check on the rows anyway and counts disagreements.
+     */
+    protected final int edgeRowsToSkip(final int chunkX, final int chunkY, final int chunkZ, final int offX, final int offZ,
+                                       final SWMRNibbleArray curr, final SWMRNibbleArray neighbour) {
+        final boolean xFace = offX != 0;                      // the face is an x layer and rows run over z
+        final int s1 = (xFace ? offX : offZ) < 0 ? 0 : 15;    // this section's layer at the face, and one in
+        final int s2 = s1 == 0 ? 1 : 14;
+        final int n1 = 15 - s1;                               // the neighbour's layer at the face, and one in
+        final int n2 = 15 - s2;
+
+        final int mS1 = curr.rowsNot(xFace, s1, 0);
+        final int mN1 = neighbour.rowsNot(xFace, n1, 0);
+        int badS = mS1 | (mS1 << 1) | (mS1 >>> 1) | curr.rowsNot(xFace, s2, 0) | mN1;
+        int badN = mN1 | (mN1 << 1) | (mN1 >>> 1) | neighbour.rowsNot(xFace, n2, 0) | mS1;
+
+        // the rows above and below, in the sections over and under
+        final int nX = chunkX + offX;
+        final int nZ = chunkZ + offZ;
+        SWMRNibbleArray other;
+        if ((other = this.getNibbleFromCache(chunkX, chunkY - 1, chunkZ)) != null && (other.rowsNot(xFace, s1, 0) & 0x8000) != 0) {
+            badS |= 1;
+        }
+        if ((other = this.getNibbleFromCache(chunkX, chunkY + 1, chunkZ)) != null && (other.rowsNot(xFace, s1, 0) & 1) != 0) {
+            badS |= 0x8000;
+        }
+        if ((other = this.getNibbleFromCache(nX, chunkY - 1, nZ)) != null && (other.rowsNot(xFace, n1, 0) & 0x8000) != 0) {
+            badN |= 1;
+        }
+        if ((other = this.getNibbleFromCache(nX, chunkY + 1, nZ)) != null && (other.rowsNot(xFace, n1, 0) & 1) != 0) {
+            badN |= 0x8000;
+        }
+
+        // the blocks past each end of the row, in the chunks to either side along the face
+        final int alongX = xFace ? 0 : 1;
+        final int alongZ = xFace ? 1 : 0;
+        if ((other = this.getNibbleFromCache(chunkX - alongX, chunkY, chunkZ - alongZ)) != null) {
+            badS |= xFace ? other.columnNonZero(s1, 15) : other.columnNonZero(15, s1);
+        }
+        if ((other = this.getNibbleFromCache(chunkX + alongX, chunkY, chunkZ + alongZ)) != null) {
+            badS |= xFace ? other.columnNonZero(s1, 0) : other.columnNonZero(0, s1);
+        }
+        if ((other = this.getNibbleFromCache(nX - alongX, chunkY, nZ - alongZ)) != null) {
+            badN |= xFace ? other.columnNonZero(n1, 15) : other.columnNonZero(15, n1);
+        }
+        if ((other = this.getNibbleFromCache(nX + alongX, chunkY, nZ + alongZ)) != null) {
+            badN |= xFace ? other.columnNonZero(n1, 0) : other.columnNonZero(0, n1);
+        }
+
+        final int offset = this.chunkSectionIndexOffset;
+        badS |= this.edgeRowsWithSource(chunkX + 5 * chunkZ + (5 * 5) * chunkY + offset, xFace, s1);
+        badN |= this.edgeRowsWithSource(nX + 5 * nZ + (5 * 5) * chunkY + offset, xFace, n1);
+
+        int okS = ~badS;
+        int okN = ~badN;
+        if (this.edgeRowsAcceptFull()) {
+            okS |= ~curr.rowsNot(xFace, s1, 15);
+            okN |= ~neighbour.rowsNot(xFace, n1, 15);
+        }
+        return okS & okN & 0xFFFF;
+    }
+
+    /** Rows (bit y) of the section's face layer that hold a block which may emit light. The sky engine has none. */
+    protected int edgeRowsWithSource(final int sectionIndex, final boolean xFace, final int layer) {
+        return 0;
+    }
+
+    /** Whether {@code calculateLightValue} accepts a stored 15 without a look (the sky engine does). */
+    protected boolean edgeRowsAcceptFull() {
+        return false;
     }
 
     protected void checkChunkEdges(final LightChunkGetter lightAccess, final ChunkAccess chunk, final ShortCollection sections) {

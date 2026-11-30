@@ -1,6 +1,174 @@
 # NeoForge 1.21.1 → Forge 1.20.1 port notes
 
-## COLLECTIONS OF OPTIMIZATIONS, BYE PREGEN, VILLAGER GUARD GUNNERS, #36 (2026-11-24, latest) — same changes as neo; neo's compatibility.txt has the write-up
+## LOADING SAVED CHUNKS COSTS LESS CPU (2026-11-28, latest) — same three changes as neo; `neo-1.21.1/analysis/cold-load-2026-11-28.md` has the write-up
+
+- **Block counting without a hash map:** `mixin/MixinPalettedContainerCount` and `chunkio/PaletteCounting`.
+  - It is a `@WrapMethod` on `PalettedContainer.count`, and it stands down when another mod hooks that method.
+  - This port's bundled Lithium has no `count` hook, so what it replaces is vanilla's `Int2IntOpenHashMap` count.
+  - `MixinTargetScan.SRG_NAMES` maps `PalettedContainer#count` to `m_63099_`. Without that entry the copy would read as
+    hooked in production and never run. The refmap in the shipped jar maps it the same way.
+- **The chunk-save buffer:** `chunkio/PlainBufferedOutputStream`, in `C2MEStorageThread`.
+  - 1.20.1 wraps region streams as `BufferedOutputStream(DeflaterOutputStream)`, the same as 1.21.1, and so does this
+    port's deflate-level path.
+  - So the stream behind gets the same pieces, and the bytes on disk are identical.
+- **Lighting edge-check rows:** `StarLightEngine#edgeRowsToSkip`. The patch applied unchanged, since this port's Starlight
+  files differ from neo's only in import order.
+- **Switches:** `-Dsuperchunk.chunkio.paletteCount=false`, `-Dsuperchunk.chunkio.plainSaveBuffer=false`,
+  `-Dsuperchunk.lighting.edgeRows=false`. The edge-row self-check is `-Dsuperchunk.lighting.edgeRows.verify=true`.
+- **Tests:** `chunkIoFastPathsRegressionTest` passes here too. The build reports 543 registered mixins, and
+  `MixinMemberClashTest` is clean.
+- **Fresh world, final jar, edge-row self-check on, mineflayer scenarios at view distance 12** (join, teleports, steps,
+  client view distance, Nether, death, a second player): the test skipped 452,762 of 686,640 rows, and the full check
+  disagreed on 0. Tracking and block visibility are the same as before this change.
+
+## PLAYERS ARE SENT THE GAME'S SHAPE, NOT A SQUARE (2026-11-28) — neo did the same; `neo-1.21.1/MERGE_NOTES.md` item 8
+
+VMP's player watching sends every player a square. On this port that was (2 x view distance + 1)
+squared chunks, 4,225 at view distance 32, where the game sends 3,653 (its square was also
+missing the game's four tips on the axes). It did so by overwriting `ChunkMap.isChunkInRange`
+(`MixinChunkFilter`, now deleted), which the client's `LevelRenderer` calls too.
+
+Neo could hand tracking back to the game. 1.20.1 cannot: the game here has no per-player view
+distance, and VMP's (the `PlayerClientVDTracking` duck) is worth keeping. So
+`AreaPlayerChunkWatchingManager` still drives send and drop, with a different rule:
+
+- A player's view is the game's shape at the server's view distance (`ChunkMap.isChunkInRange`,
+  the game's own again), cut down to the square of the client's render distance + 1 when the
+  client asked for less. A 1.20.1 client draws its whole square, so a short render distance keeps
+  its corners, as on a server without this mod.
+- On join, leave, move, a client view-distance change and a server view-distance change, the
+  manager works out old view against new and calls the two listeners, nearest chunk first.
+- The area map is only the index behind `getPlayers` (`MixinChunkMapGetPlayers`): a player is
+  filed under the square around their view, and each candidate is tested with `inView` /
+  `onViewBorder` around `getLastSectionPos()`, which is still read in that body for the mods that
+  replace it. This is also what the "1.20.1-only invariant" further down was guarding: the test in
+  `getPlayers` and the set the manager sends are now the same function, so a chunk that finishes
+  loading later always finds its watchers.
+
+Tested 2026-11-28 with a vanilla-protocol bot (mineflayer, `~/mod_dev/sc-gpu-test/scratch/tracking`,
+`trk2.sh fg <leg> 12 <jar>`), Forge 47.3.0, view distance 12, one scenario on three servers: join,
+teleports, eight quick diagonal steps, client view distance 12 -> 6 -> 12, Nether and back, death,
+a second player, block changes only one of the two should see.
+
+| | No SuperChunk | New jar | Old jar |
+|---|---|---|---|
+| Chunks held at each of 13 steps | 609, the game's shape | 609, the same chunks | 625 (60 extra, 44 missing) |
+| Client view distance 6 | 609 (1.20.1 ignores it) | 225 | 225 |
+| Block change seen only by the player in range | yes | yes | yes |
+| Chunk packets for a chunk the client already held | 0 | 134 | 186 |
+
+The last row is not from this change and is still open: both SuperChunk jars send some chunks
+twice around spawn (at join, on returning from the Nether, on respawn). Neo does not (0 or 1 in
+the same scenario).
+
+## A READ DOES NOT CREATE A REGION FILE (2026-11-27) — same change as neo; `neo-1.21.1/analysis/empty-region-files-2026-11-27.md` has the write-up
+
+`chunkio/ExistingRegionFiles`, `MixinRegionFileStorageExisting` (files identical to neo's; the
+inject's `getRegionFile` resolves to `m_63711_` through the reference map), the two call sites in
+`C2MEStorageThread`, `ForeignHooks.classState`, and `RegionFileStorage` + `RegionFile` in the probe.
+
+The empty ring of region files it removes only appears here with `chunkSystem.asyncSerialization`
+on, which this port ships off: the default `ReadFromDisk` leaves the blending question to
+vanilla's `isOldChunkAround`, asked from biome-stage chunks only. Tested 2026-11-27 (Forge 47.3.0,
+Nether r256, fresh world per leg):
+
+| Leg | Result |
+|---|---|
+| Old jar, defaults | 4 region files, 0 empty; no poi folder |
+| Old jar, `asyncSerialization` on | 16 region files, 12 empty; 4 empty poi files |
+| New jar, `asyncSerialization` on | 4 region files, 0 empty; 0 poi files |
+| New jar, defaults, r256 and r224 | 4 region files, 0 empty |
+| New jar + fixture `j` (a hook in `getRegionFile`) | the lookup stands down, one INFO line; the hook ran |
+| Reload: four marker blocks in four regions, flush, stop, boot again | 4 of 4 found; a second pregen finds every chunk |
+| Noise-fill and surface hashes, old against new, overworld r256 | 0 of 1,369 differ |
+
+The build needs `--offline` when the machine cannot resolve `libraries.minecraft.net`
+(ForgeGradle checks it while configuring; the neo build does not).
+
+## THE NETHER, THE END, DIMENSIONS WITHOUT NOISE AQUIFERS (2026-11-27) — same change as neo; `neo-1.21.1/analysis/nether-end-2026-11-26.md` has the write-up
+
+Three exact CPU changes, files identical to neo's unless noted:
+
+- **`EndIslandCache` + `MixinEndIslandCache`**: the End's island test, remembered per chunk coordinate;
+  `getHeightValue` (`m_224062_`) is wrapped and stands down for a hook in it or in
+  `SimplexNoise.getValue` (two new `MixinTargetScan.SRG_NAMES` entries; both classes added to the probe).
+- **Cell shortcuts with `Aquifer.createDisabled`**: `MixinDisabledAquiferAir` on `Aquifer$1` (its
+  captured picker is `f_188388_` here, `val$fluidRule` in the mappings, so the shadow remaps),
+  `ColumnFluidPicker`, `MixinFluidPickerColumn` on `createFluidPicker` (`m_247703_`, lambda
+  `m_224269_`: one `SRG_NAMES` entry), and the bind condition in `MixinNoiseChunkCellSign`.
+- **Surface rules by height away from floors and ceilings**: `DeepSurfaceRules.interior`, the
+  loop in `MixinSurfaceSystemFast`, new accessor `ISurfaceYConditionAccess`.
+
+Tested 2026-11-27 (Forge 47.3.0, 4 GB heap; "before" is the jar with the two compatibility changes):
+
+| | Before | After |
+|---|---|---|
+| End r2048, 66,049 chunks | 76 s | 45 s |
+| Nether r1024, 16,641 chunks | 34 s | 27 s |
+| Hashes (noise fill and surface per chunk): End 68,121 and 17,689 chunks, Nether 17,689, overworld 4,761, three datapack dimensions 10,201 each | | 0 differ |
+| End self-check | | 9.59 M island heights, 2.14 B blocks of whole cells: 0 mismatches |
+| Nether self-check | | 290 M blocks of whole cells, 167.5 M surface answers: 0 mismatches |
+
+## REPLACED METHODS AND REDIRECTED CALLS GIVE WAY (2026-11-26) — same change as neo; `neo-1.21.1/analysis/overwrite-standdown-2026-11-26.md` has the write-up
+
+71 of the 537 registered mixins replace a method of their target outright. Another mod's injector
+inside such a method fails with "cannot inject into ... merged by dev.superchunk..." and the game
+does not start. 50 of the 71 only make vanilla code faster; each is now left out for a class when
+another mod's mixin hooks a method it replaces. The other 21 stay, and the log names both mixins.
+
+- **`OverwriteStandDown`** (new, identical to neo except the two lists) is called from
+  `SuperChunkMixinExtension.preApply` with the class's mixin set. Selectors are resolved through
+  the other mixin's own reference map (`MixinConfig.getReferenceMapper()`, reflective), because
+  production runs on SRG names and our `@Overwrite`s are reobfuscated: a mod written with Mojang
+  names and a refmap, and one written with SRG names and `remap = false`, are both matched.
+- **Lists.** Forge has no `chunk.serialization`, `gen.cached_generator_settings`,
+  `world.chunk_access` or `world.tick_scheduler` overwrite mixins and no `MixinTACSCancelSending`;
+  it has `MixinChunkMapGetPlayers` (VMP's `getPlayers` at priority 900, stays).
+  `OverwriteStandDownTest` checks the lists against the registered mixins.
+- **Splits**, as on neo: `MixinSplineEquality` (stays) out of `MixinSplineImplementation`;
+  `MixinBeardifierBury` out of `MixinStructureWeightSampler` (here `getBuryContribution(III)D`,
+  `m_158083_`), which now shadows the method.
+- **Beardifier replica:** stands down for hooks in `getBuryContribution`, `getBeardContribution`,
+  `computeBeardContribution` and `isInKernelRange` too (four new `MixinTargetScan.SRG_NAMES` entries).
+- **Threading fixes** `MixinRandomizedIntBlockStateProvider` and `MixinStructureStart` are
+  `@WrapMethod`s instead of `@Overwrite`s (identical files).
+- **Spline and noise hooks:** `MixinNoiseConfig` skips the router compile when the spline mixin
+  gave way; `GpuDfcHook` keeps GPU routing off when a noise sampler mixin did (identical files).
+
+**Redirected calls** (second pass, same day; write-up in the same neo file). Two `@Redirect`s cannot
+share a call, and a `@ModifyArg` on a redirected call fails too. `OverwriteStandDown.sites` treats
+a mixin's `@Redirect`s and `@ModifyArg`s as claims; another mod's `@Redirect`, `@ModifyArg(s)` or
+`@ModifyReceiver` on the same site is a clash. Both sides' selectors and `@At` targets go through
+their own reference maps, so our Mojang-named targets and a mod's SRG-named ones compare equal.
+43 redirect-only mixins were added to `GIVES_WAY` (99 redirect-only mixins are registered here; no
+`entity.collisions.intersection.EntityGetterMixin`). The same nine upstream `@Redirect`s are
+`@WrapOperation`s (`MixinChunkGenerator`, `MixinNoiseChunkGenerator`, `MixinBlender`,
+`MixinChunkSerializer` — here `getBlockEntityNbtForSaving(BlockPos)`, one argument fewer —
+`fluid_postprocessing.MixinWorldChunk`, `MixinStructureChecker`). The rest stay as `@Redirect`
+and log both mixins on a clash.
+
+Tested 2026-11-26 on the harness (Forge 47.3.0, r256 pregen per leg, per-chunk noise-fill and
+surface hashes against the new jar alone), with the fixture mod in
+`~/mod_dev/sc-gpu-test/scratch/standdown/fixture` (SRG-named hooks, `remap = false`):
+
+| Leg | Result |
+|---|---|
+| Old jar + mid-method hooks in `PerlinNoise.getValue`, `ImprovedNoise.noise`, `SurfaceRules.Context.updateY`, `Beardifier.getBuryContribution`, `Biome.getTemperature`, `Mth.sin`, `BlockPos.above` | does not start: "cannot inject into Mth::m_14031_(F)F merged by ...MthMixin" |
+| New jar + the same | starts; seven mixins left out; all hooks ran; 0 of 1,369 chunks differ |
+| New jar + the `PerlinNoise.getValue` redirect written with Mojang names and a reference map | starts; `MixinOctavePerlinNoiseSampler` left out ("@Redirect in m_75408_"); hook ran; 0 differ |
+| New jar + a hook in `CubicSpline.Multipoint.apply` | starts; spline mixin left out, routers not compiled; hook ran; 0 differ |
+| New jar + a hook in the aquifer's `computeSubstance` | starts; aquifer mixin left out, fill shortcuts off; hook ran; 0 differ |
+| New jar + a hook in `PalettedContainer.acquire` (stays) | WARN names both mixins, then Mixin's own failure, as before |
+| New jar + `HEAD` and `RETURN` hooks in `PerlinNoise.getValue` | nothing left out; both ran; 0 differ |
+| New jar + `@WrapMethod` around `PerlinNoise.getValue` | nothing left out; wrapper ran; 0 differ |
+| Old jar alone against new jar alone | 0 differ |
+| Replaced-method jar + a second `@Redirect` on the fill's `setBlockState`, on `getBlock` in `Biome.shouldFreeze`, on the surface column read, and a `@ModifyArg` on `floorMod` in `BiomeManager.getFiddle` | does not start: "@Redirect conflict. Skipping ...spread_ice.BiomeMixin", "Critical injection failure" |
+| New jar + the same | starts; four mixins left out; the hooks ran; 0 differ |
+| Replaced-method jar + a priority-1200 `@Redirect` of the noise fill's executor and a `@Redirect` of the post-processing fluid tick | does not start: the fixture's redirect fails its injection check |
+| New jar + the same | starts; 0 differ |
+| New jar, block entities: reload of a vanilla world with 16 forceloads, flush, stop; and a fresh r500 pregen with flushes every 2 s | 0 chunks lost block entities (544 kept); integrity 0 missing, 0 surplus |
+
+## COLLECTIONS OF OPTIMIZATIONS, BYE PREGEN, VILLAGER GUARD GUNNERS, #36 (2026-11-24) — same changes as neo; neo's compatibility.txt has the write-up
 
 A CurseForge report (CoO and Bye Pregen crash on world creation), GitHub #35 and GitHub #36.
 Identical files in both trees unless noted.

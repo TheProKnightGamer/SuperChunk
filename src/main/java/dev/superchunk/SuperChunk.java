@@ -136,6 +136,7 @@ public final class SuperChunk {
                 dev.superchunk.worldgen.LerpTables.reportVerify();
                 dev.superchunk.worldgen.AirCells.reportVerify();
                 dev.superchunk.worldgen.CellSignSkip.report();
+                dev.superchunk.worldgen.EndIslandCache.reportVerify();
                 dev.superchunk.worldgen.CornerColumns.report();
                 dev.superchunk.com.ishland.c2me.opts.worldgen.vanilla.aquifer.PreliminarySurfaceLevels.report();
                 dev.superchunk.com.ishland.c2me.opts.worldgen.vanilla.aquifer.ScAquiferCellCache.report();

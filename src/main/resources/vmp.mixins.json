@@ -10,7 +10,6 @@
   "plugin": "dev.superchunk.SuperChunkMixinPlugin",
   "mixinPriority": 1050,
   "mixins": [
-    "playerwatching.MixinChunkFilter",
     "playerwatching.MixinChunkMapGetPlayers",
     "playerwatching.MixinServerPlayerEntity",
     "playerwatching.MixinThreadedAnvilChunkStorage"

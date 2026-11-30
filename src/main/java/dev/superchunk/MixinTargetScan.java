@@ -176,7 +176,15 @@ public final class MixinTargetScan {
      * Mojang names and never needs the fallback. A name missing here would read as unhooked in production.
      */
     private static final Map<String, String> SRG_NAMES = Map.ofEntries(
+            Map.entry("net.minecraft.world.level.levelgen.DensityFunctions$EndIslandDensityFunction#getHeightValue", "m_224062_"),
+            Map.entry("net.minecraft.world.level.levelgen.synth.SimplexNoise#getValue", "m_75464_,m_75467_"),
+            Map.entry("net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator#createFluidPicker", "m_247703_,m_224269_"),
+            Map.entry("net.minecraft.world.level.levelgen.Beardifier#getBuryContribution", "m_158083_"),
+            Map.entry("net.minecraft.world.level.levelgen.Beardifier#getBeardContribution", "m_223925_"),
+            Map.entry("net.minecraft.world.level.levelgen.Beardifier#computeBeardContribution", "m_158091_,m_223921_"),
+            Map.entry("net.minecraft.world.level.levelgen.Beardifier#isInKernelRange", "m_223919_"),
             Map.entry("net.minecraft.world.level.chunk.PalettedContainer#getAll", "m_196879_"),
+            Map.entry("net.minecraft.world.level.chunk.PalettedContainer#count", "m_63099_"),
             Map.entry("net.minecraft.world.level.levelgen.feature.OreFeature#doPlace", "m_225171_"),
             Map.entry("net.minecraft.world.level.levelgen.feature.OreFeature#place", "m_142674_"),
             Map.entry("net.minecraft.world.level.levelgen.feature.OreFeature#canPlaceOre", "m_225186_"),

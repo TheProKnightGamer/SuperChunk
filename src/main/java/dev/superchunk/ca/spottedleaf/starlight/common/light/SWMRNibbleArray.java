@@ -378,6 +378,60 @@ public final class SWMRNibbleArray {
         return this.getUpdating((x & 15) | ((z & 15) << 4) | ((y & 15) << 8));
     }
 
+    // SuperChunk: summaries of one face layer, for the edge check's row test (StarLightEngine#edgeRowsToSkip). They read
+    // exactly what getUpdating reads, sixteen blocks at a time. index = x | (z << 4) | (y << 8), two blocks a byte.
+    // operation type: updating
+    /**
+     * Bit y is set when a block of row y of the layer holds a level other than {@code level} (0 or 15). The layer is
+     * x = {@code layer} with the row running over z when {@code xLayer}, else z = {@code layer} with the row over x.
+     */
+    public int rowsNot(final boolean xLayer, final int layer, final int level) {
+        final byte[] bytes = this.storageUpdating;
+        if (bytes == null) {
+            return level == 0 ? 0 : 0xFFFF; // every block reads 0
+        }
+        final byte whole = (byte)(level | (level << 4));
+        int rows = 0;
+        if (xLayer) {
+            final int shift = (layer & 1) << 2;
+            for (int y = 0; y < 16; ++y) {
+                for (int at = (y << 7) + (layer >>> 1), end = at + (16 << 3); at < end; at += 8) {
+                    if (((bytes[at] >>> shift) & 0xF) != level) {
+                        rows |= 1 << y;
+                        break;
+                    }
+                }
+            }
+        } else {
+            for (int y = 0; y < 16; ++y) {
+                for (int at = (y << 7) + (layer << 3), end = at + 8; at < end; ++at) {
+                    if (bytes[at] != whole) {
+                        rows |= 1 << y;
+                        break;
+                    }
+                }
+            }
+        }
+        return rows;
+    }
+
+    // operation type: updating
+    /** Bit y is set when the block at (x, y, z) holds a level other than 0. */
+    public int columnNonZero(final int x, final int z) {
+        final byte[] bytes = this.storageUpdating;
+        if (bytes == null) {
+            return 0;
+        }
+        final int shift = (x & 1) << 2;
+        int rows = 0;
+        for (int y = 0, at = (z << 3) + (x >>> 1); y < 16; ++y, at += 128) {
+            if (((bytes[at] >>> shift) & 0xF) != 0) {
+                rows |= 1 << y;
+            }
+        }
+        return rows;
+    }
+
     // operation type: updating
     public int getUpdating(final int index) {
         // indices range from 0 -> 4096

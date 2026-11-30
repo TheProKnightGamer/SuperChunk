@@ -1,7 +1,8 @@
 # SuperChunk for Forge 1.20.1
 
 This branch holds the Forge 1.20.1 port of SuperChunk. The NeoForge 1.21.1 build on `main` is
-the original and the source of truth; this tree follows it and is at parity with 0.6.1.
+the original and the source of truth; this tree follows it and is at parity with 0.7.0, except for
+the client link (`player.clientLink`, in testing), which is NeoForge only.
 `PORT-NOTES.md` records each catch-up and every place where 1.20.1 deliberately differs.
 
 ## Install

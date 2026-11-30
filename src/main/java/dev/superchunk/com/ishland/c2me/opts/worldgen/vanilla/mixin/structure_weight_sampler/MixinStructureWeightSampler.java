@@ -12,7 +12,6 @@ import net.minecraft.world.level.levelgen.structure.pools.JigsawJunction;
 import java.util.concurrent.atomic.AtomicLong;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 
@@ -435,8 +434,14 @@ public abstract class MixinStructureWeightSampler implements dev.superchunk.gpu.
     private static boolean superchunk$unhooked() {
         byte state = superchunk$hooks;
         if (state == dev.superchunk.worldgen.ForeignHooks.UNKNOWN) {
+            // compute and the helpers the replica's reach tests reason about: a hook that changes
+            // what one of them returns outside vanilla's range must see every call vanilla makes
             state = dev.superchunk.worldgen.ForeignHooks.state("The beardifier replica (Beardifier.compute)",
-                    "net.minecraft.world.level.levelgen.Beardifier#compute");
+                    "net.minecraft.world.level.levelgen.Beardifier#compute",
+                    "net.minecraft.world.level.levelgen.Beardifier#getBuryContribution",
+                    "net.minecraft.world.level.levelgen.Beardifier#getBeardContribution",
+                    "net.minecraft.world.level.levelgen.Beardifier#computeBeardContribution",
+                    "net.minecraft.world.level.levelgen.Beardifier#isInKernelRange");
             superchunk$hooks = state;
         }
         return state == dev.superchunk.worldgen.ForeignHooks.CLEAR;
@@ -529,32 +534,13 @@ public abstract class MixinStructureWeightSampler implements dev.superchunk.gpu.
     }
 
     /**
-     * @author ishland
-     * @reason optimize impl
-     *
-     * <p>FORGE 1.20.1 PORT: 1.20.1's signature is {@code (int,int,int)} taking RAW SIGNED
-     * block offsets with the y-halving inside ({@code Mth.length(x, y/2.0, z)} →
-     * {@code Mth.clampedMap(d, 0, 6, 1, 0)}); 1.21.x moved to pre-scaled non-negative
-     * doubles. Same early-out idea, adapted: |x| or |z| &gt; 6 ⇒ length &gt; 6 ⇒ 0.0
-     * without the sqrt. The computed branch is bit-identical to vanilla 1.20.1
-     * ({@code clampedMap(d,0,6,1,0)} ≡ {@code 1 - d/6} for d in [0,6], 0 beyond).
+     * Vanilla's, or the faster equal {@link MixinBeardifierBury} puts in its place. Not replaced
+     * here: the bury mixin is a class of its own so that it can give way to another mod's hook
+     * ({@code dev.superchunk.OverwriteStandDown}) without taking the rest of this mixin with it.
      */
-    @Overwrite
+    @Shadow
     protected static double getBuryContribution(int x, int y, int z) {
-        if (x > 6 || x < -6 || z > 6 || z < -6) {
-            return 0.0;
-        }
-        // Exact vanilla operand order (Mth.lengthSquared: (x*x + y2*y2) + z*z) so the
-        // rounding — and therefore the terrain — is BIT-identical to 1.20.1 vanilla.
-        double dx = x;
-        double hy = (double) y / 2.0;
-        double dz = z;
-        double d = Math.sqrt(dx * dx + hy * hy + dz * dz);
-        if (d > 6.0) {
-            return 0.0;
-        } else {
-            return 1.0 - d / 6.0;
-        }
+        throw new AbstractMethodError();
     }
 
 }

@@ -1,28 +1,35 @@
 package dev.superchunk.com.ishland.vmp.common.chunkwatching;
 
 import dev.superchunk.com.ishland.vmp.common.maps.AreaMap;
-import dev.superchunk.io.papermc.paper.util.MCUtil;
-import it.unimi.dsi.fastutil.objects.Object2LongMap;
-import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
-import it.unimi.dsi.fastutil.objects.ObjectIterator;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.objects.Reference2ObjectMap;
+import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.util.Mth;
 import net.minecraft.world.level.ChunkPos;
 
-import java.util.Set;
-
 /**
- * Ported from VMP (chunkwatching.AreaPlayerChunkWatchingManager), re-based for Forge 1.20.1.
+ * Which chunks each player is sent, from VMP's {@code AreaPlayerChunkWatchingManager}, re-based
+ * for Forge 1.20.1 (no {@code ChunkTrackingView} before 1.20.2; see
+ * portplans/vmp-notickvd-player.md §2.1).
  *
- * <p>1.20.1 deltas vs the neo (1.21.1) copy — see portplans/vmp-notickvd-player.md §2.1:
- * <ul>
- *   <li>{@code ChunkTrackingView} / {@code setChunkTrackingView} do not exist on 1.20.1 — all
- *       such calls are DELETED. The area-map diff (add/remove listeners) is the sole driver of
- *       chunk send/drop, through {@code ChunkMap.updateChunkTracking}.</li>
- *   <li>{@code getViewDistance(player)} reads the {@link PlayerClientVDTracking} duck instead of
- *       {@code player.requestedViewDistance()} (method absent on 1.20.1).</li>
- * </ul>
+ * <p><b>The shape (changed 2026-11-28).</b> Upstream sends every player a square, and this port
+ * did too: (2 x view distance + 1) squared chunks, 4,225 at view distance 32, where the game
+ * sends 3,653. A player's view is now what the game sends, {@code ChunkMap.isChunkInRange} at the
+ * server's view distance, cut down to the square the client can show when the client asked for
+ * less. A 1.20.1 client draws the whole square of its render distance, so a client with a short
+ * render distance keeps its corners, as it does on a server without this mod; a client at or
+ * above the server's view distance gets exactly the game's set.
+ *
+ * <p>The area map no longer decides anything. It is the index behind {@code ChunkMap.getPlayers}:
+ * a player is filed under every chunk of the square around their view, and
+ * {@link #inView(ServerPlayer, int, int, int, int)} is the test for each candidate. What is sent
+ * and dropped is the difference between a player's old and new view, worked out here on each of
+ * the five events (join, leave, move, client view distance, server view distance) and passed to
+ * the two listeners, nearest chunk first.
+ *
+ * <p>The per-player view distance is the {@link PlayerClientVDTracking} duck (1.20.1 has no
+ * {@code requestedViewDistance()}).
  *
  * <p>KNOWN GAP (carried over from neo, doc corrected 2026-07-02): the general-player area map
  * (VMP's spawn-proximity overwrites) is dropped; {@code anyPlayerCloseEnoughForSpawning} /
@@ -30,10 +37,29 @@ import java.util.Set;
  */
 public class AreaPlayerChunkWatchingManager {
 
-    private final AreaMap<ServerPlayer> playerAreaMap;
-    private final Object2LongOpenHashMap<ServerPlayer> positions = new Object2LongOpenHashMap<>();
-    private Listener addListener = null;
-    private Listener removeListener = null;
+    /** A player's view: centre chunk, the client's square (render distance + 1), the server's view distance. */
+    private record View(int x, int z, int clientRadius, int serverDistance) {
+
+        boolean contains(int chunkX, int chunkZ) {
+            return covers(this.x, this.z, chunkX, chunkZ);
+        }
+
+        /** The same shape around another centre: {@code getPlayers} supplies the centre it was given. */
+        boolean covers(int centerX, int centerZ, int chunkX, int chunkZ) {
+            return Math.max(Math.abs(chunkX - centerX), Math.abs(chunkZ - centerZ)) <= this.clientRadius
+                    && ChunkMap.isChunkInRange(chunkX, chunkZ, centerX, centerZ, this.serverDistance);
+        }
+
+        /** No chunk further than this from the centre, on either axis, is in the view. */
+        int reach() {
+            return Math.min(this.clientRadius, this.serverDistance + 1);
+        }
+    }
+
+    private final AreaMap<ServerPlayer> playerAreaMap = new AreaMap<>();
+    private final Reference2ObjectOpenHashMap<ServerPlayer, View> views = new Reference2ObjectOpenHashMap<>();
+    private final Listener addListener;
+    private final Listener removeListener;
 
     private int watchDistance = 5;
 
@@ -44,43 +70,25 @@ public class AreaPlayerChunkWatchingManager {
     public AreaPlayerChunkWatchingManager(Listener addListener, Listener removeListener, ChunkMap tacs) {
         this.addListener = addListener;
         this.removeListener = removeListener;
-
-        this.playerAreaMap = new AreaMap<>(
-                (object, x, z) -> {
-                    if (this.addListener != null) {
-                        this.addListener.accept(object, x, z);
-                    }
-                },
-                (object, x, z) -> {
-                    if (this.removeListener != null) {
-                        this.removeListener.accept(object, x, z);
-                    }
-                },
-                true);
     }
 
     public void tick() {
-        for (Object2LongMap.Entry<ServerPlayer> entry : this.positions.object2LongEntrySet()) {
+        for (Reference2ObjectMap.Entry<ServerPlayer, View> entry : this.views.reference2ObjectEntrySet()) {
             final ServerPlayer player = entry.getKey();
             final PlayerClientVDTracking vdTracking = (PlayerClientVDTracking) player;
             if (vdTracking.isClientViewDistanceChanged()) {
                 vdTracking.getClientViewDistance(); // consume the changed flag (neo parity)
-                this.movePlayer(entry.getLongValue(), player); // area-map diff fires send/drop listeners
+                final View old = entry.getValue();
+                entry.setValue(this.change(player, old, this.viewAt(player, old.x, old.z)));
             }
         }
     }
 
     public void setWatchDistance(int watchDistance) {
         this.watchDistance = Math.max(2, watchDistance);
-        final ObjectIterator<Object2LongMap.Entry<ServerPlayer>> iterator = positions.object2LongEntrySet().fastIterator();
-        while (iterator.hasNext()) {
-            final Object2LongMap.Entry<ServerPlayer> entry = iterator.next();
-
-            this.playerAreaMap.update(
-                    entry.getKey(),
-                    MCUtil.getCoordinateX(entry.getLongValue()),
-                    MCUtil.getCoordinateZ(entry.getLongValue()),
-                    getViewDistance(entry.getKey()));
+        for (Reference2ObjectMap.Entry<ServerPlayer, View> entry : this.views.reference2ObjectEntrySet()) {
+            final View old = entry.getValue();
+            entry.setValue(this.change(entry.getKey(), old, this.viewAt(entry.getKey(), old.x, old.z)));
         }
     }
 
@@ -88,57 +96,101 @@ public class AreaPlayerChunkWatchingManager {
         return watchDistance;
     }
 
-    public Set<ServerPlayer> getPlayersWatchingChunk(long l) {
-        return this.playerAreaMap.getObjectsInRange(l);
-    }
-
+    /** The players filed under the chunk, in a raw array with empty slots; apply {@link #inView} to each. */
     public Object[] getPlayersWatchingChunkArray(long coordinateKey) {
         return this.playerAreaMap.getObjectsInRangeArray(coordinateKey);
     }
 
+    /**
+     * Whether the chunk is in the player's view, taken around the given centre. The centre is the
+     * caller's because {@code getPlayers} reads it from {@code getLastSectionPos()}, a call other
+     * mods replace (a camera the player is looking through).
+     */
+    public boolean inView(ServerPlayer player, int centerX, int centerZ, int chunkX, int chunkZ) {
+        final View view = this.views.get(player);
+        return view != null && view.covers(centerX, centerZ, chunkX, chunkZ);
+    }
+
+    /** In the view with a diagonal neighbour outside it: the game's {@code isChunkOnRangeBorder}, for this shape. */
+    public boolean onViewBorder(ServerPlayer player, int centerX, int centerZ, int chunkX, int chunkZ) {
+        final View view = this.views.get(player);
+        return view != null && view.covers(centerX, centerZ, chunkX, chunkZ)
+                && (!view.covers(centerX, centerZ, chunkX + 1, chunkZ + 1) || !view.covers(centerX, centerZ, chunkX - 1, chunkZ + 1)
+                || !view.covers(centerX, centerZ, chunkX + 1, chunkZ - 1) || !view.covers(centerX, centerZ, chunkX - 1, chunkZ - 1));
+    }
+
     public void add(ServerPlayer player, long pos) {
-        final int x = ChunkPos.getX(pos);
-        final int z = ChunkPos.getZ(pos);
-
-        this.playerAreaMap.add(player, x, z, getViewDistance(player));
-
-        this.positions.put(player, MCUtil.getCoordinateKey(x, z));
+        final View old = this.views.get(player);
+        this.views.put(player, this.change(player, old, this.viewAt(player, ChunkPos.getX(pos), ChunkPos.getZ(pos))));
     }
 
     public void remove(ServerPlayer player) {
-        this.playerAreaMap.remove(player);
-
-        this.positions.removeLong(player);
+        final View old = this.views.remove(player);
+        if (old != null) {
+            this.change(player, old, null);
+        }
     }
 
     public void movePlayer(long currentPos, ServerPlayer player) {
-        final int x = ChunkPos.getX(currentPos);
-        final int z = ChunkPos.getZ(currentPos);
+        this.add(player, currentPos);
+    }
 
-        this.playerAreaMap.update(player, x, z, getViewDistance(player));
-
-        this.positions.put(player, MCUtil.getCoordinateKey(x, z));
+    private View viewAt(ServerPlayer player, int x, int z) {
+        // + 1: a client needs the ring outside its render distance to draw the chunks at its edge
+        return new View(x, z, ((PlayerClientVDTracking) player).superchunk$getClientViewDistanceRaw() + 1, this.watchDistance);
     }
 
     /**
-     * The +1 (edge chunks are required for rendering) is applied INSIDE the clamp — it must never
-     * push the watched radius past {@code watchDistance}.
-     *
-     * <p>1.20.1-ONLY INVARIANT. On 1.20.2+ (neo, upstream VMP) the extra ring is delivered by
-     * {@code ChunkTrackingView}/{@code ChunkFilter}, so a watched radius of
-     * {@code watchDistance + 1} is harmless there. This port has no tracking view — the area map
-     * is the sole send driver, and the two send paths both stop at {@code watchDistance}:
-     * {@code ChunkMap.getPlayers()} (the MixinChunkMapGetPlayers overwrite) drops watchers
-     * whose chebyshev distance exceeds {@code ChunkMap.viewDistance}, and it is what the
-     * CHUNK_SENDING seat asks for its watcher list. A ring watched beyond that filter is therefore
-     * unreachable: the area-map add fires {@code updateChunkTracking} while the chunk is still
-     * unloaded (nothing to send, never retried), and the later CHUNK_SENDING offer finds zero
-     * watchers. Since a one-chunk step adds exactly the ring at the watched radius, a player whose
-     * client render distance is >= the server view distance would receive NO new chunks at all
-     * while moving, until they relogged.
+     * Moves the player from one view to another (either may be null) and returns the new one. The
+     * index goes first: whatever a listener sets off may ask who is tracking the chunk.
      */
-    private int getViewDistance(ServerPlayer player) {
-        return Mth.clamp(((PlayerClientVDTracking) player).superchunk$getClientViewDistanceRaw() + 1, 2, this.watchDistance);
+    private View change(ServerPlayer player, View old, View now) {
+        if (now == null) {
+            this.playerAreaMap.remove(player);
+        } else if (old == null) {
+            this.playerAreaMap.add(player, now.x, now.z, now.reach());
+        } else if (now.equals(old)) {
+            return old;
+        } else {
+            this.playerAreaMap.update(player, now.x, now.z, now.reach());
+        }
+
+        if (old != null && this.removeListener != null) {
+            final int reach = old.reach();
+            for (int x = old.x - reach; x <= old.x + reach; x++) {
+                for (int z = old.z - reach; z <= old.z + reach; z++) {
+                    if (old.contains(x, z) && (now == null || !now.contains(x, z))) {
+                        this.removeListener.accept(player, x, z);
+                    }
+                }
+            }
+        }
+        if (now != null && this.addListener != null) {
+            final int reach = now.reach();
+            final LongArrayList entered = new LongArrayList();
+            for (int x = now.x - reach; x <= now.x + reach; x++) {
+                for (int z = now.z - reach; z <= now.z + reach; z++) {
+                    if (now.contains(x, z) && (old == null || !old.contains(x, z))) {
+                        entered.add(ChunkPos.asLong(x, z));
+                    }
+                }
+            }
+            // 1.20.1 has no per-player send queue that sorts; the order of these calls is the order on the wire.
+            final int cx = now.x;
+            final int cz = now.z;
+            entered.sort((a, b) -> Integer.compare(distanceSquared(a, cx, cz), distanceSquared(b, cx, cz)));
+            for (int i = 0; i < entered.size(); i++) {
+                final long pos = entered.getLong(i);
+                this.addListener.accept(player, ChunkPos.getX(pos), ChunkPos.getZ(pos));
+            }
+        }
+        return now;
+    }
+
+    private static int distanceSquared(long pos, int x, int z) {
+        final int dx = ChunkPos.getX(pos) - x;
+        final int dz = ChunkPos.getZ(pos) - z;
+        return dx * dx + dz * dz;
     }
 
     public interface Listener {

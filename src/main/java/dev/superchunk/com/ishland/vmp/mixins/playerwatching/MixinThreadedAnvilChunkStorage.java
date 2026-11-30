@@ -31,9 +31,10 @@ import java.util.List;
  * {@code ChunkTrackingView}/{@code applyChunkTrackingView} chokepoint; 1.20.1 predates it, so
  * this port returns to the upstream-VMP-for-1.19/1.20 shape: {@code updatePlayerStatus} and
  * {@code move} are overwritten wholesale (vanilla bodies copied verbatim from the Forge-patched
- * sources, MINUS the per-chunk {@code updateChunkTracking} loops), and the area map drives
- * send/drop through {@code updateChunkTracking} — which keeps the Forge
- * fireChunkWatch/fireChunkUnWatch events flowing.
+ * sources, MINUS the per-chunk {@code updateChunkTracking} loops), and
+ * {@code AreaPlayerChunkWatchingManager} drives send/drop through {@code updateChunkTracking} —
+ * which keeps the Forge fireChunkWatch/fireChunkUnWatch events flowing. Since 2026-11-28 what it
+ * sends is the game's own shape ({@code isChunkInRange}, no longer overwritten), not a square.
  *
  * <p>KNOWN GAP (carried from neo): spawn-proximity checks
  * ({@code anyPlayerCloseEnoughForSpawning}/{@code getPlayersCloseForSpawning}) stay vanilla
@@ -107,7 +108,7 @@ public abstract class MixinThreadedAnvilChunkStorage implements TACSExtension {
     }
 
     /**
-     * Kills the vanilla mass-resend loop in setViewDistance — the area map handles resend/drop
+     * Kills the vanilla mass-resend loop in setViewDistance — the watching manager handles resend/drop
      * via setWatchDistance. (The getPlayers call is directly in setViewDistance, not a lambda.)
      */
     @Redirect(method = "setViewDistance(I)V", at = @At(value = "INVOKE",

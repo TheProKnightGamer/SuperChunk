@@ -255,6 +255,47 @@ public final class BlockStarLightEngine extends StarLightEngine {
         return sources;
     }
 
+    // SuperChunk: the edge check's row test needs the rows of a face layer that hold a possible light source. None
+    // when the section's palette has none; otherwise the layer's 256 blocks are looked up by palette id, as
+    // getSourcesByPalette does. Storage it does not read (the global palette) makes every row one to check.
+    @Override
+    protected int edgeRowsWithSource(final int sectionIndex, final boolean xFace, final int layer) {
+        if ((this.getPaletteFlags(sectionIndex) & PALETTE_EMITTER) == 0) {
+            return 0;
+        }
+        final PalettedContainer.Data<BlockState> data = this.sectionCache[sectionIndex].getStates().data;
+        final Palette<BlockState> palette = data.palette();
+        final BitStorage storage = data.storage();
+        final int bits = storage.getBits();
+        if (bits > 8 || palette instanceof GlobalPalette || !(storage instanceof SimpleBitStorage || storage instanceof ZeroBitStorage)) {
+            return 0xFFFF;
+        }
+        final boolean[] candidates = this.sourceCandidates;
+        final int paletteSize = Math.min(palette.getSize(), candidates.length);
+        for (int id = 0; id < paletteSize; ++id) {
+            candidates[id] = mayEmitLight(palette.valueFor(id));
+        }
+        Arrays.fill(candidates, paletteSize, candidates.length, true);
+        if (bits == 0) {
+            return candidates[0] ? 0xFFFF : 0;
+        }
+        final long[] raw = storage.getRaw();
+        final int perWord = 64 / bits;
+        final int mask = (1 << bits) - 1;
+        int rows = 0;
+        for (int y = 0; y < 16; ++y) {
+            for (int i = 0; i < 16; ++i) {
+                // index = x | (z << 4) | (y << 8)
+                final int index = (xFace ? layer | (i << 4) : i | (layer << 4)) | (y << 8);
+                if (candidates[(int)(raw[index / perWord] >>> ((index % perWord) * bits)) & mask]) {
+                    rows |= 1 << y;
+                    break;
+                }
+            }
+        }
+        return rows;
+    }
+
     // SuperChunk: per palette id, whether the block may emit light (StarLightEngine#mayEmitLight); ids at or past
     // the palette's size are marked too, so a broken storage still fails in valueFor as states.get would
     private final boolean[] sourceCandidates = new boolean[1 << 8];

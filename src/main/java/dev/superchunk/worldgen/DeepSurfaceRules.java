@@ -4,7 +4,9 @@ import dev.superchunk.MixinTargetScan;
 import dev.superchunk.mixin.ISurfaceGradientSourceAccess;
 import dev.superchunk.mixin.ISurfaceNotSourceAccess;
 import dev.superchunk.mixin.ISurfaceSequenceSourceAccess;
+import dev.superchunk.mixin.ISurfaceStoneDepthAccess;
 import dev.superchunk.mixin.ISurfaceTestRuleSourceAccess;
+import dev.superchunk.mixin.ISurfaceYConditionAccess;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.PositionalRandomFactory;
@@ -28,6 +30,14 @@ import java.util.concurrent.atomic.AtomicLong;
  * {@code MixinSurfaceDeepRules} skips {@code updateY} and {@code tryApply} for the block and returns that answer.
  * Skipping {@code updateY} changes nothing the next block's rules can see: it sets every field they read, and the
  * conditions cached per height recompute because its counter moved on.
+ *
+ * <p><b>Away from floors and ceilings</b> ({@link #interior}). The Nether's tree, and those of cave-like datapack
+ * dimensions, have no preliminary surface: their rules are gated by stone-depth checks ({@code ON_FLOOR},
+ * {@code UNDER_FLOOR}, {@code UNDER_CEILING}), each of which is false for a block with more solid blocks above (or below)
+ * it in its run than {@code 1 + offset}, plus the column's surface depth where the check adds it. A second table holds
+ * the answers under the assumption that every stone-depth check is false, which is true for exactly those blocks:
+ * with the checks gone, what they gate gives nothing, and the tree again decides by height (the Nether: bedrock
+ * gradients at the floor and roof, netherrack between). {@code abovePreliminarySurface()} is not assumed there.
  *
  * <p>Off where another mod's mixin is on a rule class the answers stand for. Kill switch
  * {@code -Dsuperchunk.worldgen.deepSurfaceRules=false}; {@code .verify=true} runs the rules anyway and compares.
@@ -60,7 +70,9 @@ public final class DeepSurfaceRules {
             BLOCK_RULE_SOURCE, STATE_RULE, RULES + "NotConditionSource", RULES + "NotCondition",
             RULES + "VerticalGradientConditionSource", RULES + "VerticalGradientConditionSource$1VerticalGradientCondition",
             RULES + "AbovePreliminarySurface", RULES + "Context$AbovePreliminarySurfaceCondition",
-            RULES + "LazyYCondition", RULES + "LazyCondition"};
+            RULES + "LazyYCondition", RULES + "LazyCondition",
+            RULES + "YConditionSource", RULES + "YConditionSource$1YCondition",
+            RULES + "StoneDepthCheck", RULES + "StoneDepthCheck$1StoneDepthCondition"};
 
     private static final AtomicLong CHECKED = new AtomicLong();
     private static final AtomicLong MISMATCHES = new AtomicLong();
@@ -158,6 +170,96 @@ public final class DeepSurfaceRules {
         return answer instanceof Gradient g ? alwaysState(g.ifTrue) && alwaysState(g.ifFalse) : answer instanceof BlockState;
     }
 
+    /**
+     * One tree's answers for blocks no stone-depth check can reach. {@code fixedFloor} is the largest {@code 1 + offset}
+     * of its floor checks that do not add the surface depth, {@code withSurfaceFloor} of those that do
+     * ({@code Integer.MIN_VALUE} where there are none); the ceiling checks' limits are {@link CeilingDepth.Limits}.
+     * {@code table} is null when the shortcut is off for the tree.
+     */
+    public record Interior(SurfaceRules.RuleSource rules, int minY, int depth, Table table, int fixedFloor, int withSurfaceFloor) {
+        /** A block with more solid blocks from its run's top down to it than this is past every floor check of the column. */
+        public int floorLimit(int surfaceDepth) {
+            return Math.max(this.fixedFloor,
+                    this.withSurfaceFloor == Integer.MIN_VALUE ? Integer.MIN_VALUE : this.withSurfaceFloor + surfaceDepth);
+        }
+    }
+
+    private static final ThreadLocal<Interior[]> RECENT_INTERIOR = ThreadLocal.withInitial(() -> new Interior[4]);
+
+    /**
+     * The {@link Interior} of {@code rules}, or {@code null}: the tree has a rule or condition type {@link CeilingDepth}
+     * does not know ({@code ceiling} is null), a stone-depth check whose limit depends on the secondary surface noise,
+     * or no height whose answer is known.
+     */
+    public static Interior interior(SurfaceRules.RuleSource rules, WorldGenerationContext generation, SurfaceRules.Context context,
+                                    CeilingDepth.Limits ceiling) {
+        if (ceiling == null || !INTERIOR_ENABLED) {
+            return null;
+        }
+        int minY = generation.getMinGenY();
+        int depth = generation.getGenDepth();
+        Interior[] recent = RECENT_INTERIOR.get();
+        for (Interior interior : recent) {
+            if (interior != null && interior.rules == rules && interior.minY == minY && interior.depth == depth) {
+                return interior.table == null ? null : interior;
+            }
+        }
+        int[] limits = {Integer.MIN_VALUE, Integer.MIN_VALUE};
+        Table table = null;
+        if (floorLimits(rules, limits, 0)) {
+            Object[] answers = analyze(rules, generation, context, minY, depth, true);
+            if (answers != null) {
+                int minUnknown = Integer.MAX_VALUE;
+                List<BlockState> states = new ArrayList<>();
+                for (int i = 0; i < depth; i++) {
+                    if (answers[i] == UNKNOWN) {
+                        minUnknown = Math.min(minUnknown, minY + i);
+                    }
+                    collectStates(answers[i], states);
+                }
+                table = new Table(rules, minY, depth, answers, minUnknown, states.toArray(new BlockState[0]));
+            }
+        }
+        Interior interior = new Interior(rules, minY, depth, table, limits[0], limits[1]);
+        System.arraycopy(recent, 0, recent, 1, recent.length - 1);
+        recent[0] = interior;
+        return table == null ? null : interior;
+    }
+
+    /** Collects the floor checks' limits; false if a stone-depth check's limit depends on the secondary surface noise. */
+    private static boolean floorLimits(Object node, int[] limits, int depth) {
+        if (depth > 256 || node == null) {
+            return false;
+        }
+        if (node instanceof ISurfaceSequenceSourceAccess sequence) {
+            for (SurfaceRules.RuleSource child : sequence.superchunk$sequence()) {
+                if (!floorLimits(child, limits, depth + 1)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (node instanceof ISurfaceTestRuleSourceAccess test) {
+            return floorLimits(test.superchunk$ifTrue(), limits, depth + 1) && floorLimits(test.superchunk$thenRun(), limits, depth + 1);
+        }
+        if (node instanceof ISurfaceNotSourceAccess not) {
+            return floorLimits(not.superchunk$target(), limits, depth + 1);
+        }
+        if (node instanceof ISurfaceStoneDepthAccess check) {
+            if (check.superchunk$secondaryDepthRange() != 0) {
+                return false;
+            }
+            if (check.superchunk$surfaceType() == net.minecraft.world.level.levelgen.placement.CaveSurface.FLOOR) {
+                int i = check.superchunk$addSurfaceDepth() ? 1 : 0;
+                limits[i] = Math.max(limits[i], 1 + check.superchunk$offset());
+            }
+        }
+        return true; // every other node is a leaf CeilingDepth already vouched for
+    }
+
+    private static final boolean INTERIOR_ENABLED =
+            !"false".equalsIgnoreCase(System.getProperty("superchunk.worldgen.interiorSurfaceRules", "true"));
+
     // the last few trees this thread worked out
     private static final ThreadLocal<Table[]> RECENT = ThreadLocal.withInitial(() -> new Table[4]);
 
@@ -171,7 +273,7 @@ public final class DeepSurfaceRules {
                 return table;
             }
         }
-        Object[] answers = analyze(rules, generation, context, minY, depth);
+        Object[] answers = analyze(rules, generation, context, minY, depth, false);
         int minUnknown = Integer.MAX_VALUE;
         List<BlockState> states = new ArrayList<>();
         for (int i = 0; answers != null && i < depth; i++) {
@@ -187,7 +289,7 @@ public final class DeepSurfaceRules {
     }
 
     private static Object[] analyze(SurfaceRules.RuleSource rules, WorldGenerationContext generation, SurfaceRules.Context context,
-                                    int minY, int depth) {
+                                    int minY, int depth, boolean interior) {
         // a class not scanned was never loaded, so it is not in the tree (the bound rules exist before the first block)
         String foreign = MixinTargetScan.foreignMixinIfLoaded(CLASSES);
         if (foreign == null) {
@@ -195,17 +297,20 @@ public final class DeepSurfaceRules {
                     "net.minecraft.world.level.levelgen.SurfaceSystem#buildSurface");
         }
         if (foreign != null) {
-            LOGGER.info("[SuperChunk] The deep surface-rule shortcut stands down: {} also changes the surface rules.", foreign);
+            if (LOGGED.add(System.identityHashCode(rules) * 31 + (interior ? 3 : 2))) {
+                LOGGER.info("[SuperChunk] The deep surface-rule shortcut stands down: {} also changes the surface rules.", foreign);
+            }
             return null;
         }
         Object[] answers = new Object[depth];
         boolean any = false;
         for (int i = 0; i < depth; i++) {
-            answers[i] = rule(rules, minY + i, generation, context, 0);
+            answers[i] = rule(rules, minY + i, generation, context, 0, interior);
             any |= answers[i] != UNKNOWN;
         }
-        if (any && LOGGED.add(System.identityHashCode(rules))) {
-            LOGGER.info("[SuperChunk] Surface rules below the preliminary surface, by height: {}", describe(answers, minY));
+        if (any && LOGGED.add(System.identityHashCode(rules) * 31 + (interior ? 1 : 0))) {
+            LOGGER.info("[SuperChunk] Surface rules {}, by height: {}",
+                    interior ? "away from any floor or ceiling" : "below the preliminary surface", describe(answers, minY));
         }
         return any ? answers : null;
     }
@@ -246,7 +351,7 @@ public final class DeepSurfaceRules {
     }
 
     private static Object rule(SurfaceRules.RuleSource source, int y, WorldGenerationContext generation, SurfaceRules.Context context,
-                               int depth) {
+                               int depth, boolean interior) {
         if (depth > 64) {
             return UNKNOWN;
         }
@@ -254,7 +359,7 @@ public final class DeepSurfaceRules {
             // the first child that does not return null: children up to the first that always answers, folded from the end
             List<Object> answers = new ArrayList<>();
             for (SurfaceRules.RuleSource child : sequence.superchunk$sequence()) {
-                Object answer = rule(child, y, generation, context, depth + 1);
+                Object answer = rule(child, y, generation, context, depth + 1, interior);
                 answers.add(answer);
                 if (answer == UNKNOWN || answer instanceof BlockState) {
                     break;
@@ -267,11 +372,11 @@ public final class DeepSurfaceRules {
             return rest;
         }
         if (source instanceof ISurfaceTestRuleSourceAccess test) {
-            Object condition = condition(test.superchunk$ifTrue(), y, generation, depth + 1);
+            Object condition = condition(test.superchunk$ifTrue(), y, generation, depth + 1, interior);
             if (condition == FALSE) {
                 return NONE;
             }
-            Object then = rule(test.superchunk$thenRun(), y, generation, context, depth + 1);
+            Object then = rule(test.superchunk$thenRun(), y, generation, context, depth + 1, interior);
             if (condition == TRUE || then == NONE || then == UNKNOWN) {
                 return then;
             }
@@ -317,15 +422,26 @@ public final class DeepSurfaceRules {
     }
 
     /** {@link #TRUE}, {@link #FALSE}, {@link #MAYBE} or a {@link GradientTest}. */
-    private static Object condition(SurfaceRules.ConditionSource source, int y, WorldGenerationContext generation, int depth) {
+    private static Object condition(SurfaceRules.ConditionSource source, int y, WorldGenerationContext generation, int depth,
+                                    boolean interior) {
         if (depth > 64) {
             return MAYBE;
         }
         if (source == SurfaceRules.abovePreliminarySurface()) {
-            return FALSE; // the table is only used below the preliminary surface
+            // the deep table is only used below the preliminary surface; the interior one anywhere
+            return interior ? MAYBE : FALSE;
+        }
+        if (source instanceof ISurfaceStoneDepthAccess) {
+            // the interior table is only used for blocks past every stone-depth check's limit
+            return interior ? FALSE : MAYBE;
+        }
+        if (source instanceof ISurfaceYConditionAccess height
+                && height.superchunk$surfaceDepthMultiplier() == 0 && !height.superchunk$addStoneDepth()) {
+            // YCondition.compute with nothing added on either side: blockY >= anchor
+            return y >= height.superchunk$anchor().resolveY(generation) ? TRUE : FALSE;
         }
         if (source instanceof ISurfaceNotSourceAccess not) {
-            Object target = condition(not.superchunk$target(), y, generation, depth + 1);
+            Object target = condition(not.superchunk$target(), y, generation, depth + 1, interior);
             if (target instanceof GradientTest g) {
                 return new GradientTest(g.randomName, g.trueAtAndBelow, g.falseAtAndAbove, !g.negated);
             }

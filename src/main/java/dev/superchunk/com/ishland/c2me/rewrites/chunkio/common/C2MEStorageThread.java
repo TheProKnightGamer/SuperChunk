@@ -5,6 +5,7 @@ import dev.superchunk.com.ishland.c2me.base.common.GlobalExecutors;
 import dev.superchunk.com.ishland.c2me.base.common.structs.RawByteArrayOutputStream;
 import dev.superchunk.com.ishland.c2me.base.common.util.SneakyThrow;
 import dev.superchunk.com.ishland.c2me.base.mixin.access.IRegionBasedStorage;
+import dev.superchunk.chunkio.ExistingRegionFiles;
 import dev.superchunk.com.ishland.c2me.base.mixin.access.IRegionFile;
 import io.netty.util.internal.PlatformDependent;
 import it.unimi.dsi.fastutil.longs.Long2ReferenceLinkedOpenHashMap;
@@ -71,6 +72,10 @@ public class C2MEStorageThread implements Runnable {
     // level 1). Any 0-9 still emits a standard zlib stream readable by vanilla (region
     // format ID unchanged). Only applies to DEFLATE-format (id 2) regions. Default OFF.
     private static final int SC_DEFLATE_LEVEL = scResolveDeflateLevel();
+
+    // SuperChunk: -Dsuperchunk.chunkio.plainSaveBuffer=false writes straight into the region format's own stream.
+    private static final boolean SC_PLAIN_SAVE_BUFFER =
+            Boolean.parseBoolean(System.getProperty("superchunk.chunkio.plainSaveBuffer", "true"));
 
     // SuperChunk: read + clamp the optional deflate level to a value java.util.zip.Deflater
     // accepts (0..9). Without the clamp a mistyped positive value (e.g. 10) makes EVERY
@@ -506,7 +511,13 @@ public class C2MEStorageThread implements Runnable {
     private void scheduleChunkRead(long pos, CompletableFuture<CompoundTag> future, StreamTagVisitor scanner) {
         try {
             final ChunkPos pos1 = new ChunkPos(pos);
-            final RegionFile regionFile = ((IRegionBasedStorage) this.storage).invokeGetRegionFile(pos1);
+            // SuperChunk: a read does not create the region file (ExistingRegionFiles); upstream
+            // opened it with invokeGetRegionFile, which left empty files around the loaded area.
+            final RegionFile regionFile = ((ExistingRegionFiles) (Object) this.storage).superchunk$existingRegionFile(pos1);
+            if (regionFile == null) {
+                future.complete(null);
+                return;
+            }
             final DataInputStream chunkInputStream = regionFile.getChunkDataInputStream(pos1);
             if (chunkInputStream == null) {
                 future.complete(null);
@@ -545,8 +556,11 @@ public class C2MEStorageThread implements Runnable {
             if (this.cache.get(pos) == null) {
                 try {
                     final ChunkPos pos1 = new ChunkPos(pos);
-                    final RegionFile regionFile = ((IRegionBasedStorage) this.storage).invokeGetRegionFile(pos1);
-                    regionFile.clear(pos1);
+                    // SuperChunk: nothing to clear in a region file that does not exist
+                    final RegionFile regionFile = ((ExistingRegionFiles) (Object) this.storage).superchunk$existingRegionFile(pos1);
+                    if (regionFile != null) {
+                        regionFile.clear(pos1);
+                    }
                 } catch (Throwable t) {
                     LOGGER.error("Error writing chunk %s".formatted(new ChunkPos(pos)), t);
                 }
@@ -608,7 +622,10 @@ public class C2MEStorageThread implements Runnable {
                     } else {
                         compStream = finalCompressionFormat.wrap((java.io.OutputStream) out);
                     }
-                    try (DataOutputStream dataOutputStream = new DataOutputStream(compStream)) {
+                    // SuperChunk: gather the NBT writer's small writes without a lock (PlainBufferedOutputStream);
+                    // the stream behind sees the same pieces as before, so the stored bytes are the same.
+                    try (DataOutputStream dataOutputStream = new DataOutputStream(
+                            SC_PLAIN_SAVE_BUFFER ? new dev.superchunk.chunkio.PlainBufferedOutputStream(compStream) : compStream)) {
                         if (nbt.left().isPresent()) {
                             NbtIo.write(nbt.left().get(), dataOutputStream);
                         } else {
