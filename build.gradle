@@ -376,6 +376,7 @@ tasks.named('test') { failOnNoDiscoveredTests = false }
     schedulerRegressionTest: 'dev.superchunk.com.ishland.flowsched.scheduler.SchedulerRegressionTest',
     smallPaletteRegressionTest: 'dev.superchunk.worldgen.SmallPaletteIndicesTest',
     fastPalettePackingRegressionTest: 'dev.superchunk.chunkio.FastPalettePackingTest',
+    chunkIoFastPathsRegressionTest: 'dev.superchunk.chunkio.ChunkIoFastPathsTest',
     biomeFiddleRegressionTest: 'dev.superchunk.worldgen.BiomeFiddleMathTest',
     aquiferColumnRegressionTest: 'dev.superchunk.worldgen.AquiferColumnCacheTest',
     positionalFloatRegressionTest: 'dev.superchunk.worldgen.FirstPositionalFloatTest',
@@ -389,7 +390,8 @@ tasks.named('test') { failOnNoDiscoveredTests = false }
     foreignCodeRegressionTest: 'dev.superchunk.compat.ForeignCodeTest',
     mixinMemberClashRegressionTest: 'dev.superchunk.MixinMemberClashTest',
     featureRegionReadsRegressionTest: 'dev.superchunk.worldgen.FeatureRegionReadsTest',
-    oreRunsRegressionTest: 'dev.superchunk.worldgen.OreRunsTest'
+    oreRunsRegressionTest: 'dev.superchunk.worldgen.OreRunsTest',
+    overwriteStandDownRegressionTest: 'dev.superchunk.OverwriteStandDownTest'
 ].each { taskName, testMain ->
     def regression = tasks.register(taskName, JavaExec) {
         group = 'verification'

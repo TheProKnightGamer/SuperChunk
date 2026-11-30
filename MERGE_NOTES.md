@@ -25,6 +25,22 @@ disagrees with this section, this section is current.
   licensed OpenCL module is not used and will not be. Status: `GPU-AHEAD-PLAN.md`.
 - **"TODO carried forward"** below is done: nested libraries, the merged access transformer,
   per-domain mixin configs, and Lithium's config-driven mixin plugin (fed from the unified config).
+- **Replaced methods give way (2026-11-26).** Of the 77 mixins that replace a vanilla method, 54
+  are left out for a class when another mod hooks that method (`OverwriteStandDown`,
+  `analysis/overwrite-standdown-2026-11-26.md`). Departures from upstream made for it:
+  C2ME's `MixinSplineImplementation` is split (`MixinSplineEquality` keeps the value equality),
+  `Beardifier.getBuryContribution` has its own mixin (`MixinBeardifierBury`), and two threading
+  fixes are wraps instead of `@Overwrite`s (`MixinRandomizedIntBlockStateProvider` runs the
+  original under a lock; `MixinStructureStart` counts atomically, then calls the original).
+  The same check covers redirected calls: 44 redirect-only mixins give way too, and nine upstream
+  `@Redirect`s on calls the chunk system must keep are `@WrapOperation`s (`MixinChunkGenerator`,
+  `MixinNoiseChunkGenerator`, `MixinBlender`, `MixinChunkSerializer`, `fluid_postprocessing.
+  MixinWorldChunk`, `MixinStructureChecker`).
+- **Dimensions without noise aquifers (2026-11-27).** The End's island test is remembered per
+  chunk coordinate (`EndIslandCache`), the cell sign skip and the air and whole-cell shortcuts
+  work with `Aquifer.createDisabled` (`MixinDisabledAquiferAir`, `ColumnFluidPicker`), and the
+  surface pass has a second by-height table for blocks no stone-depth check reaches
+  (`DeepSurfaceRules.interior`). `analysis/nether-end-2026-11-26.md`.
 - Build: ModDevGradle 2.0.119, NeoForge 21.1.215, Parchment 2024.11.17, Java 21, version 0.4.0.
 
 **Goal:** literal from-source merge of C2ME + ScalableLux + NoisiumForked + Lithium
@@ -94,6 +110,12 @@ Yarn→Mojmap concept map (recurring): `ServerChunkLoadingManager`=`ChunkMap`,
    Skipped its other chunk opts (ticket-propagator/async-login/POI/ticking = redundant/conflict with C2ME).
    Boot-verified: VMP's ChunkMap overwrites (`getPlayers`,`applyChunkTrackingView`) coexist with C2ME's ~12
    ChunkMap mixins (different methods). 6-component stack boots, 0 errors.
+   **2026-11-28:** cut down to the player lookup. Upstream's version sends every player a square
+   (4,489 chunks at view distance 32 where the game sends 3,653) and overwrites
+   `ChunkTrackingView.isWithinDistance`, which the client renderer shares, so a client with this mod
+   also drew a square. The game's own tracking and sending run again; `getPlayers` keeps the area
+   map as an index and applies the game's test to each candidate. `MixinChunkFilter`,
+   `MixinTACSCancelSending` and `MixinServerPlayerEntity` are gone.
 
 Remaining polish: single-file packaging (embed c2me+noisium jars into superchunk.jar — needs real-server
 smoke test), one unified config screen, extended gameplay correctness testing.

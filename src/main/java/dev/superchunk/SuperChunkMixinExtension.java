@@ -25,7 +25,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p><b>Before the mixins apply:</b> it drops other mods' mixins that cannot run alongside a bundled
  * mod, where that mod's own check for the bundled one cannot see it because the copy here is
  * relocated ({@link ByePregenCompat#dropsMixin}: Bye Pregen's YA light, which Bye Pregen turns off
- * itself when ScalableLux is installed). MixinSquared cancels mixins the same way.
+ * itself when ScalableLux is installed). MixinSquared cancels mixins the same way. It also leaves
+ * out SuperChunk's own mixins that replace a method another mod hooks ({@link OverwriteStandDown}).
  *
  * <p><b>After the whole class is transformed:</b> it records each probed class a second time. The
  * probe's {@code postApply} ({@link MixinTargetScan#record}) runs inside Mixin's applicator, before
@@ -124,13 +125,27 @@ final class SuperChunkMixinExtension implements IExtension {
         } catch (Throwable ignored) {
             // the extension list is read again for the next class
         }
+        Collection<? extends IMixinInfo> mixins = mixinsOf(context);
+        if (mixins == null) {
+            return;
+        }
         if (ByePregenCompat.INSTALLED) {
-            dropForeignMixins(context);
+            try {
+                mixins.removeIf(info -> ByePregenCompat.dropsMixin(info.getClassName()));
+            } catch (Throwable t) {
+                logDropFailure(t);
+            }
+        }
+        try {
+            OverwriteStandDown.run(context.getClassNode(), mixins);
+        } catch (Throwable t) {
+            logDropFailure(t);
         }
     }
 
-    /** Removes the mixins {@link ByePregenCompat#dropsMixin} names from those about to apply. */
-    private static void dropForeignMixins(ITargetClassContext context) {
+    /** {@code TargetClassContext.mixins}: the mixins about to apply to the class, or null. */
+    @SuppressWarnings("unchecked")
+    private static Collection<? extends IMixinInfo> mixinsOf(ITargetClassContext context) {
         try {
             Field field = mixinsField;
             if (field == null) {
@@ -138,15 +153,19 @@ final class SuperChunkMixinExtension implements IExtension {
                 field.setAccessible(true);
                 mixinsField = field;
             }
-            @SuppressWarnings("unchecked")
-            Collection<? extends IMixinInfo> mixins = (Collection<? extends IMixinInfo>) field.get(context);
-            mixins.removeIf(info -> ByePregenCompat.dropsMixin(info.getClassName()));
+            return (Collection<? extends IMixinInfo>) field.get(context);
         } catch (Throwable t) {
-            if (!dropFailureLogged) {
-                dropFailureLogged = true;
-                LOGGER.warn("[SuperChunk] Could not read the mixins about to apply ({}); other mods' mixins that "
-                        + "cannot run with a bundled mod are not turned off.", t.toString());
-            }
+            logDropFailure(t);
+            return null;
+        }
+    }
+
+    private static void logDropFailure(Throwable t) {
+        if (!dropFailureLogged) {
+            dropFailureLogged = true;
+            LOGGER.warn("[SuperChunk] Could not read the mixins about to apply ({}); other mods' mixins that "
+                    + "cannot run with a bundled mod are not turned off, and SuperChunk's replaced methods do not "
+                    + "give way to other mods' hooks.", t.toString());
         }
     }
 

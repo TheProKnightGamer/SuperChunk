@@ -55,7 +55,7 @@ which breaks, then its neighbour Y (1, 799), then (2, 799) and (40, 799).
 |---|---|
 | `062509ef` (0.4.0 as shipped) | server thread hung on Y; `/list` and `stop` never answered |
 | fixed | Y: command error + warning naming X; (2, 799) and (40, 799) load; clean stop |
-| fixed + Lithium, Skein, Distant Horizons, speedeeentity, ferritecore | same as above |
+| fixed + Lithium, Skein, Distant Horizons, ferritecore | same as above |
 
 Vanilla hangs too: in the vanilla replay the server thread waits forever on the failed chunk itself.
 

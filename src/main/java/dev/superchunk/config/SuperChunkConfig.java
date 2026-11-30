@@ -327,6 +327,34 @@ public final class SuperChunkConfig {
                         + "(1-65536). It raises c2me.noTickViewDistance.maxConcurrentChunkLoads and never "
                         + "lowers it.");
 
+        section("player.clientLink", "Fast chunk delivery to clients that run the SuperChunk Client mod (in testing)",
+                "In testing: the SuperChunk Client mod is not released, and it is not confirmed that it will be. "
+                        + "These options may change or be removed. Such a client asks for this after login. Every "
+                        + "other client is sent to exactly as before, and vanilla's packets, batches and "
+                        + "acknowledgements are not changed.");
+        def("player.clientLink", "true",
+                "true = answer clients that ask. For them the server follows the chunks-per-tick figure the "
+                        + "client reports past vanilla's 64, and sends the chunks in view first. false = "
+                        + "ignore the request; those clients are then sent to like any other.");
+        def("player.clientLink.maxChunksPerTick", "256",
+                "Most chunks per tick sent to one linked client, however many it asks for (1-2048; vanilla "
+                        + "never sends more than 64).");
+        def("player.clientLink.maxInFlightChunks", "1024",
+                "Most chunks sent to a linked client and not acknowledged by it yet (64-16384). Sending "
+                        + "pauses at this number, which bounds what a stalled client can pile up.");
+        def("player.clientLink.maxInFlightMillis", "250",
+                "Sending to a linked client also pauses while its oldest unacknowledged batch has waited this "
+                        + "many milliseconds longer than the connection's round trip (50-30000). The client "
+                        + "acknowledges a batch once it has applied it, so this, not the chunk count, is what keeps "
+                        + "other traffic (chat, entities) from waiting long behind chunks.");
+        def("player.clientLink.cameraOrder", "true",
+                "Send a linked client the chunks its player is looking towards before the ones behind. "
+                        + "Chunks next to the player always go first. false = nearest first, as vanilla.");
+        def("player.clientLink.tickBudgetMillis", "8",
+                "Most server-thread time per tick, for all linked players together, that may go into "
+                        + "building chunk packets beyond vanilla's 64 per player (0-40). The server takes less "
+                        + "as its own ticks get longer, and none once they take 45 ms. 0 = never more than 64.");
+
         section("player.sendAtChunkSending", "Chunk delivery to players", null);
         def("player.sendAtChunkSending", "true",
                 "Send chunks to players as soon as they are ready to be sent, instead of waiting until they "

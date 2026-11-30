@@ -96,6 +96,29 @@ public abstract class MixinSurfaceSystemFast {
         return limit + 1;
     }
 
+    /**
+     * {@link #superchunk$depthBelow} for the block under one whose answer was {@code above} (not 1: that block is not
+     * solid). The blocks the scan above passed are the ones this one would pass, so only the lowest is read: where the
+     * scan above ran out at {@code limit + 1}, the block {@code limit} under this one decides; where it stopped at a
+     * block that is not solid, that block is one nearer.
+     */
+    @Unique
+    private int superchunk$depthBelowNext(SurfaceColumn column, int y, int limit, int above) {
+        if (above <= limit) {
+            return above - 1;
+        }
+        return this.isStone(column.getBlock(y - limit)) ? limit + 1 : limit;
+    }
+
+    /**
+     * Whether writing {@code state} over {@code old} does anything. Writing a block over itself changes no palette
+     * entry, section counter or heightmap; only a state with a fluid is also marked for post-processing by the write.
+     */
+    @Unique
+    private static boolean superchunk$changes(BlockState old, BlockState state) {
+        return state != old || !state.getFluidState().isEmpty();
+    }
+
     @Unique
     private static boolean superchunk$unhooked() {
         byte state = superchunk$hooks;
@@ -149,9 +172,12 @@ public abstract class MixinSurfaceSystemFast {
         BlockPos.MutableBlockPos blockpos$mutableblockpos1 = new BlockPos.MutableBlockPos();
         DeepSurfaceRules.Table deep = DeepSurfaceRules.ENABLED && (SurfaceTiming.off() & SurfaceTiming.DEEP_RULES) == 0
                 ? DeepSurfaceRules.table(ruleSource, context, surfacerules$context) : null;
-        DeepSurfaceRules.Randoms randoms = deep != null ? new DeepSurfaceRules.Randoms(randomState) : null;
-        DeepSurfacePass pass = deep != null ? DeepSurfacePass.begin(chunk, heightmaps, deep, this.defaultBlock, randoms) : null;
         CeilingDepth.Limits ceiling = (SurfaceTiming.off() & SurfaceTiming.CEILING_DEPTH) == 0 ? CeilingDepth.of(ruleSource) : null;
+        // the rules' answers for blocks past every stone-depth check (the Nether's netherrack, cave dimensions)
+        DeepSurfaceRules.Interior interior = DeepSurfaceRules.ENABLED && (SurfaceTiming.off() & SurfaceTiming.DEEP_RULES) == 0
+                ? DeepSurfaceRules.interior(ruleSource, context, surfacerules$context, ceiling) : null;
+        DeepSurfaceRules.Randoms randoms = deep != null || interior != null ? new DeepSurfaceRules.Randoms(randomState) : null;
+        DeepSurfacePass pass = deep != null ? DeepSurfacePass.begin(chunk, heightmaps, deep, this.defaultBlock, randoms) : null;
 
         for (int k = 0; k < 16; k++) {
             for (int l = 0; l < 16; l++) {
@@ -169,6 +195,11 @@ public abstract class MixinSurfaceSystemFast {
                 // how many blocks under a block the rules can tell apart; past it, the scan to the run's bottom is skipped
                 int limit = ceiling != null ? ceiling.limit(access.superchunk$surfaceDepth()) : Integer.MAX_VALUE;
                 boolean capped = limit <= MAX_LIMIT;
+                // more solid blocks above a block in its run than this, and more than limit under it: no stone-depth check holds
+                int floorLimit = interior != null ? interior.floorLimit(access.superchunk$surfaceDepth()) : Integer.MAX_VALUE;
+                // the previous stone block's height and its capped depth below, to step the depth down a block at a time
+                int depthY = Integer.MIN_VALUE;
+                int depthBelow = 0;
                 int i2 = 0;
                 int j2 = Integer.MIN_VALUE;
                 int k2 = Integer.MAX_VALUE;
@@ -212,13 +243,31 @@ public abstract class MixinSurfaceSystemFast {
                             }
                         } else {
                             if (capped) {
-                                k3 = this.superchunk$depthBelow(blockcolumn, i3, limit);
+                                k3 = depthY == i3 + 1 && depthBelow != 1 && limit >= 1
+                                        ? superchunk$depthBelowNext(blockcolumn, i3, limit, depthBelow)
+                                        : this.superchunk$depthBelow(blockcolumn, i3, limit);
+                                depthY = i3;
+                                depthBelow = k3;
                             }
-                            access.superchunk$updateY(i2, k3, j2, i1, i3, j1);
-                            if (blockstate == this.defaultBlock) {
-                                BlockState blockstate2 = surfacerules$surfacerule.tryApply(i1, i3, j1);
-                                if (blockstate2 != null) {
-                                    blockcolumn.setBlock(i3, blockstate2);
+                            Object inner = interior != null && i2 > floorLimit && k3 > limit
+                                    ? interior.table().at(i3) : DeepSurfaceRules.UNKNOWN;
+                            if (inner != DeepSurfaceRules.UNKNOWN && !DeepSurfaceRules.VERIFY) {
+                                if (blockstate == this.defaultBlock && inner != DeepSurfaceRules.NONE) {
+                                    inner = DeepSurfaceRules.resolve(inner, i1, i3, j1, randoms);
+                                    if (inner != DeepSurfaceRules.NONE && superchunk$changes(blockstate, (BlockState) inner)) {
+                                        blockcolumn.setBlock(i3, (BlockState) inner);
+                                    }
+                                }
+                            } else {
+                                access.superchunk$updateY(i2, k3, j2, i1, i3, j1);
+                                if (blockstate == this.defaultBlock) {
+                                    BlockState blockstate2 = surfacerules$surfacerule.tryApply(i1, i3, j1);
+                                    if (inner != DeepSurfaceRules.UNKNOWN) {
+                                        DeepSurfaceRules.verify(i1, i3, j1, DeepSurfaceRules.resolve(inner, i1, i3, j1, randoms), blockstate2);
+                                    }
+                                    if (blockstate2 != null && superchunk$changes(blockstate, blockstate2)) {
+                                        blockcolumn.setBlock(i3, blockstate2);
+                                    }
                                 }
                             }
                         }

@@ -43,4 +43,22 @@ public final class ForeignHooks {
         }
         return HOOKED;
     }
+
+    /**
+     * As {@link #state}, for a shortcut that needs whole classes to be as the game ships them
+     * (other mods' read-only accessors aside): {@code classNames} are probed classes.
+     */
+    public static byte classState(String replica, String... classNames) {
+        final String mixin = MixinTargetScan.foreignMixin(classNames);
+        if (mixin == null) {
+            return CLEAR;
+        }
+        if (mixin.startsWith("<")) {
+            return UNKNOWN;
+        }
+        if (LOGGED.add(replica)) {
+            LOGGER.info("[SuperChunk] {} stands down: {} also changes that class, so the original method runs.", replica, mixin);
+        }
+        return HOOKED;
+    }
 }

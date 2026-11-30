@@ -294,6 +294,11 @@ public final class SkyStarLightEngine extends StarLightEngine {
     protected final BlockPos.MutableBlockPos recalcNeighbourPos = new BlockPos.MutableBlockPos();
 
     @Override
+    protected boolean edgeRowsAcceptFull() {
+        return true; // calculateLightValue below: expect == 15 returns at once
+    }
+
+    @Override
     protected int calculateLightValue(final LightChunkGetter lightAccess, final int worldX, final int worldY, final int worldZ,
                                       final int expect) {
         if (expect == 15) {

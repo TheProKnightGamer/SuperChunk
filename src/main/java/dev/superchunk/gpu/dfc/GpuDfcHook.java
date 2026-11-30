@@ -68,7 +68,8 @@ public final class GpuDfcHook {
                 if (enabled == null) {
                     enabled = OpenCLBackend.config() != null
                             && OpenCLBackend.config().isEnabled()
-                            && OpenCLBackend.isAvailable();
+                            && OpenCLBackend.isAvailable()
+                            && !noiseSamplersHooked();
                     if (enabled) {
                         LOGGER.info("[SuperChunk-GPU] DFC GPU routing ENABLED — density functions will be "
                                 + "compiled to OpenCL where supported (per-DF CPU fallback otherwise).");
@@ -93,6 +94,23 @@ public final class GpuDfcHook {
                     + "for the REST OF THIS SESSION despite green GPU boot logs — restart the game to engage the GPU.");
         }
         return e;
+    }
+
+    /**
+     * The kernels compute Perlin noise themselves; they never call {@code ImprovedNoise} or
+     * {@code PerlinNoise}. When another mod hooks those methods (SuperChunk's own faster copies then
+     * give way, {@link dev.superchunk.OverwriteStandDown}), only the CPU runs that mod's code, so
+     * the density math stays there. The samplers are loaded before the first router compiles.
+     */
+    private static boolean noiseSamplersHooked() {
+        boolean hooked = dev.superchunk.OverwriteStandDown.stoodDown("MixinPerlinNoiseSampler")
+                || dev.superchunk.OverwriteStandDown.stoodDown("MixinOctavePerlinNoiseSampler");
+        if (hooked && OpenCLBackend.config() != null && OpenCLBackend.config().isEnabled()) {
+            LOGGER.warn("[SuperChunk-GPU] GPU worldgen is off for this session: another mod changes the noise "
+                    + "samplers (ImprovedNoise / PerlinNoise), and the GPU kernels would not run its code. "
+                    + "Terrain density is computed on the CPU.");
+        }
+        return hooked;
     }
 
     private static boolean mergeEnabled() {

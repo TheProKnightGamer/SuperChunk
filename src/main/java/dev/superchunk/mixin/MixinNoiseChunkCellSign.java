@@ -151,17 +151,37 @@ public abstract class MixinNoiseChunkCellSign implements CellSignSkip.Chunk {
     }
 
     /** The program for this chunk, or {@link Boolean#FALSE} when the skip must stand down. */
+    /**
+     * The reason an aquifer other than the noise aquifer cannot use the cell shortcuts, or "" when it
+     * can: {@code Aquifer.createDisabled}'s (the Nether, the End, {@code aquifers_enabled: false})
+     * answers a solid value with null and a non-solid one from the fluid picker alone, so it reads
+     * the cell's values the way the shortcuts assume ({@code MixinDisabledAquiferAir}). Any other
+     * aquifer class, or another mod's mixin in that one, keeps the per-block fill.
+     */
+    @Unique
+    private String superchunk$otherAquifer() {
+        Aquifer aquifer = this.aquifer();
+        if (!aquifer.getClass().getName().equals("net.minecraft.world.level.levelgen.Aquifer$1")
+                || !(aquifer instanceof AirCells.AirPredicate)) {
+            return "aquifer " + aquifer.getClass().getName();
+        }
+        String foreign = dev.superchunk.MixinTargetScan.foreignMixin("net.minecraft.world.level.levelgen.Aquifer$1");
+        return foreign == null ? "" : "aquifer changed by " + foreign;
+    }
+
     @Unique
     private Object superchunk$bind(DensityFunction filler) {
         // One cell cache (vanilla's final density), no blending (the blended fill takes another
-        // path), the CPU interpolation (no on-device GPU field), vanilla's noise aquifer and no
-        // other mod in the fill: the conditions under which only the aquifer reads the values.
+        // path), the CPU interpolation (no on-device GPU field), vanilla's noise aquifer or its
+        // disabled one, and no other mod in the fill: the conditions under which only the aquifer
+        // reads the values.
         // GPU routing may stay on (see CellSignSkip.bind).
+        String otherAquifer = this.aquifer() instanceof Aquifer.NoiseBasedAquifer ? "" : superchunk$otherAquifer();
         String reason = this.cellCaches.size() != 1 ? "cell caches " + this.cellCaches.size()
                 : this.getBlender() != Blender.empty() ? null // blending near old chunks: expected, not logged
                 : OnDeviceInterp.ENABLED ? "on-device interpolation"
                 : !AirCells.ENABLED ? "air cells off"
-                : !(this.aquifer() instanceof Aquifer.NoiseBasedAquifer) ? "aquifer " + this.aquifer().getClass().getName()
+                : !otherAquifer.isEmpty() ? otherAquifer
                 : !BlockFillHooks.unhooked() ? null // BlockFillHooks names a foreign hook itself; early chunks may not know yet
                 : "";
         if (!"".equals(reason)) {
