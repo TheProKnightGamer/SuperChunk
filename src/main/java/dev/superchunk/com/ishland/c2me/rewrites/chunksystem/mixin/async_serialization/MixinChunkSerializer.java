@@ -1,5 +1,7 @@
 package dev.superchunk.com.ishland.c2me.rewrites.chunksystem.mixin.async_serialization;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import dev.superchunk.com.ishland.c2me.rewrites.chunksystem.common.async_chunkio.AsyncSerializationManager;
 import dev.superchunk.com.ishland.c2me.rewrites.chunksystem.common.async_chunkio.ChunkIoMainThreadTaskUtils;
 import net.minecraft.core.BlockPos;
@@ -15,7 +17,6 @@ import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Redirect;
 
 import java.util.Set;
 
@@ -24,21 +25,23 @@ public class MixinChunkSerializer {
 
     @Shadow @Final private static Logger LOGGER;
 
-    @Redirect(method = "read", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/ai/village/poi/PoiManager;checkConsistencyWithBlocks(Lnet/minecraft/core/SectionPos;Lnet/minecraft/world/level/chunk/LevelChunkSection;)V"), require = 0)
-    private static void onPoiStorageInitForPalette(PoiManager instance, SectionPos sectionPos, LevelChunkSection chunkSection) {
-        ChunkIoMainThreadTaskUtils.executeMain(() -> instance.checkConsistencyWithBlocks(sectionPos, chunkSection));
+    // SuperChunk (2026-11-26): @WrapOperation where upstream has @Redirect, so that another mod's
+    // @Redirect or @ModifyArg on the same call still applies (two redirects cannot share a call).
+    @WrapOperation(method = "read", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/ai/village/poi/PoiManager;checkConsistencyWithBlocks(Lnet/minecraft/core/SectionPos;Lnet/minecraft/world/level/chunk/LevelChunkSection;)V"), require = 0)
+    private static void onPoiStorageInitForPalette(PoiManager instance, SectionPos sectionPos, LevelChunkSection chunkSection, Operation<Void> original) {
+        ChunkIoMainThreadTaskUtils.executeMain(() -> original.call(instance, sectionPos, chunkSection));
     }
 
-    @Redirect(method = "write", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getBlockEntitiesPos()Ljava/util/Set;"), require = 0)
-    private static Set<BlockPos> onChunkGetBlockEntityPositions(ChunkAccess chunk) {
+    @WrapOperation(method = "write", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getBlockEntitiesPos()Ljava/util/Set;"), require = 0)
+    private static Set<BlockPos> onChunkGetBlockEntityPositions(ChunkAccess chunk, Operation<Set<BlockPos>> original) {
         final AsyncSerializationManager.Scope scope = AsyncSerializationManager.getScope(chunk.getPos());
-        return scope != null ? scope.blockEntities.keySet() : chunk.getBlockEntitiesPos();
+        return scope != null ? scope.blockEntities.keySet() : original.call(chunk);
     }
 
-    @Redirect(method = "write", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getBlockEntityNbtForSaving(Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/HolderLookup$Provider;)Lnet/minecraft/nbt/CompoundTag;"), require = 0)
-    private static CompoundTag onChunkGetPackedBlockEntityNbt(ChunkAccess chunk, BlockPos pos, HolderLookup.Provider wrapperLookup) {
+    @WrapOperation(method = "write", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getBlockEntityNbtForSaving(Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/HolderLookup$Provider;)Lnet/minecraft/nbt/CompoundTag;"), require = 0)
+    private static CompoundTag onChunkGetPackedBlockEntityNbt(ChunkAccess chunk, BlockPos pos, HolderLookup.Provider wrapperLookup, Operation<CompoundTag> original) {
         final AsyncSerializationManager.Scope scope = AsyncSerializationManager.getScope(chunk.getPos());
-        if (scope == null) return chunk.getBlockEntityNbtForSaving(pos, wrapperLookup);
+        if (scope == null) return original.call(chunk, pos, wrapperLookup);
         return scope.blockEntities.get(pos);
     }
 

@@ -49,6 +49,10 @@ SUMMARY
   Static mixin audit, 989 mods ........ 2026-10-29; 4 conflicts FIXED (ModernFix, AsyncParticles,
                                           Copycats+ / Create: Connected, ticket-level event) —
                                           see STATIC AUDIT
+  Replaced methods that give way ...... 2026-11-26; 54 of the 75 mixins that replace a vanilla
+                                          method, and 44 more that redirect a call, are left
+                                          out when another mod hooks the same code — see
+                                          REPLACED METHODS
 
 =============================================================
 STATIC AUDIT  (2026-10-29: SuperChunk's mixins against the top 989 NeoForge 1.21.1 mods)
@@ -112,6 +116,68 @@ STATIC AUDIT  (2026-10-29: SuperChunk's mixins against the top 989 NeoForge 1.21
     the bundled copy it cannot tell, so it does not warn. Its reason is not stated.
     ModernFix's SurfaceSystem hooks (on by default) make the surface pass copy stand down in every
     pack that has ModernFix: correct, but that pack loses the surface speed-up.
+
+=============================================================
+REPLACED METHODS  (2026-11-26: SuperChunk's own mixins give way to another mod's hook)
+=============================================================
+  WHY. SuperChunk carries C2ME's, Lithium's, VMP's and Starlight's @Overwrites: 75 of its mixins
+  replace a vanilla method outright. Mixin refuses another mod's injector in such a method unless
+  it sits at the method's entry or exits ("cannot inject into ... merged by dev.superchunk..."),
+  and the game does not start. Collections of Optimizations and Valkyrien Skies were both this.
+
+  NOW. Before a class's mixins apply, SuperChunk reads the other mods' mixins for that class. When
+  one hooks the inside of a method a SuperChunk mixin replaces (or replaces it too), and that
+  mixin is one of the 54 that only make vanilla code faster, the mixin is left out for that class:
+  the game's own method runs, the result is the same, and the other mod's hook applies as its
+  author wrote it. The log says so once:
+
+    [SuperChunk] MthMixin is left out of net.minecraft.util.Mth: other.mod.SomeMixin has @Inject
+    in sin, so the game's own method runs there and that hook applies as written.
+
+  The other 21 cannot be handed back one at a time (the light engine, the chunk system and what
+  is built on it, a few Lithium mixins other mixins depend on) or are kept on purpose (VMP's
+  player lookup, see CBC Neo Warfare below). For those
+  the log names both mixins before Mixin's own failure, so a report says which two mods met:
+
+    [SuperChunk] other.mod.SomeMixin has @Inject in acquire in ...PalettedContainer, a method
+    SuperChunk replaces (PalettedContainerMixin) and cannot hand back. ...
+
+  REDIRECTED CALLS. Two mods cannot @Redirect the same call: one is skipped, which stops the game
+  when it is required (Villager Guard Gunners, GitHub #35) and loses a change when it is not. Of
+  SuperChunk's 186 redirects, 72 are in mixins that are left out the same way when another mod
+  redirects the same call or changes its arguments (44 more mixins, all speed-ups); 9 on calls the
+  chunk system must keep now wrap the call instead, so another mod's redirect there applies and
+  neither fails; 105 stay as they are (thread-safety fixes inside vanilla structure pieces, the
+  chunk system's internals, Starlight, and Lithium features whose mixins share state), and the log
+  names both mixins if one of those is ever contested.
+
+  Hooks at a method's entry or exits, and @WrapMethod, never needed this and change nothing.
+  Two cases reach further, because SuperChunk code computes the result without calling the
+  method: a hook inside CubicSpline.Multipoint turns the density-function compiler (and the GPU)
+  off for the session, and a hook inside ImprovedNoise or PerlinNoise turns GPU worldgen off.
+  Each logs one warning. Switch: -Dsuperchunk.compat.overwriteStandDown=false.
+
+  2026-11-28: block counting when a saved chunk loads (PalettedContainer.count) is SuperChunk's
+  own copy now, a @WrapMethod like the getAll copy. When another mod hooks count, the original runs
+  with that hook in it, and the log says so once ("The palette count replica
+  (PalettedContainer.count) stands down: ..."). The bundled Lithium's own count (an inject at the
+  head) is what it replaces. A standalone Lithium has the same hook, so with one installed this
+  copy stands down and Lithium counts as usual. The other two loading changes of that day (the chunk-save buffer and the lighting edge
+  rows) are inside the bundled C2ME and Starlight code and add no mixin
+  (analysis/cold-load-2026-11-28.md).
+
+  TESTED (harness, 2026-11-26, both loaders): a fixture mod with pass-through hooks inside
+    PerlinNoise.getValue, ImprovedNoise.noise, SurfaceRules.Context.updateY,
+    Beardifier.getBuryContribution, Biome.getTemperature, Mth.sin and BlockPos.above stops the
+    0.6.1 jar at startup; with this change the server starts, every hook runs, and an r256 pregen
+    is identical chunk for chunk (noise-fill and surface hashes, 1,369 chunks). The same for a
+    hook inside CubicSpline.Multipoint.apply and one inside the noise aquifer's computeSubstance.
+    Entry/exit hooks and a @WrapMethod leave everything in place. A second fixture with
+    @Redirects on the noise fill's block write, Biome.shouldFreeze and the surface column read,
+    and a @ModifyArg in BiomeManager.getFiddle, stopped the jar before ("@Redirect conflict",
+    "Critical injection failure"); now four mixins are left out, the hooks run and the pregen is
+    identical. A third, redirecting the noise fill's executor and the post-processing fluid tick,
+    stopped it too; now both load. Details: analysis/overwrite-standdown-2026-11-26.md.
 
 =============================================================
 COMPATIBLE  (booted cleanly alongside SuperChunk)
@@ -433,6 +499,10 @@ FIXED  (was incompatible; SuperChunk changed to support it)
 
     FIX: ported the missing upstream redirect into MixinTACSCancelSending. Full mechanism and
     proof are in that method's javadoc (redirectChunkTrackingViewSet).
+
+    2026-11-28: that mixin is gone. The game's own applyChunkTrackingView runs again (see
+    MERGE_NOTES.md item 8), which sets the view in the same call that resets it, so the window
+    this fix closed no longer exists. Not re-run with ModernFix since.
 
   twilightforest ........ Twilight Forest (4.8.3345) .............. PASS (after fix)
 

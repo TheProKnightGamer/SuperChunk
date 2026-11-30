@@ -8,9 +8,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
 
-import java.util.Arrays;
 import java.util.List;
-import java.util.Objects;
 
 // Yarn Spline.Implementation -> Mojmap CubicSpline$Multipoint. Upstream C2ME mixin that was
 // silently dropped in the original port (present in upstream c2me-opts-dfc.mixins.json and
@@ -22,10 +20,9 @@ import java.util.Objects;
 //     This is the spline speed-up for every UNCOMPILED density-function evaluation: the
 //     blendingFallback path (old-chunk upgrades run the whole vanilla DF tree per point),
 //     interpreter/parity reference paths, and third-party consumers of the vanilla router.
-//  2) VALUE equals/hashCode (implicit overwrite of the record-generated ones): deep array
-//     comparison instead of the record's reference comparison on float[] components —
-//     upstream ships this for dedup of value-identical splines; provably result-identical
-//     (equal components => identical outputs).
+//  2) VALUE equals/hashCode: now in MixinSplineEquality, so that this mixin, which only makes
+//     apply() faster, can be left out when another mod hooks apply() or findIntervalStart()
+//     (dev.superchunk.OverwriteStandDown) without splines losing their value equality.
 @Mixin(CubicSpline.Multipoint.class)
 public abstract class MixinSplineImplementation<C, I extends ToFloatFunction<C>> {
 
@@ -92,26 +89,5 @@ public abstract class MixinSplineImplementation<C, I extends ToFloatFunction<C>>
             float q = -this.derivatives[rangeForLocation + 1] * locDist + onDist;
             return Mth.lerp(k, n, o) + k * (1.0F - k) * Mth.lerp(k, p, q);
         }
-    }
-
-    @Override
-    public boolean equals(Object o) {
-        if (this == o) return true;
-        if (o == null || getClass() != o.getClass()) return false;
-        CubicSpline.Multipoint<?, ?> that = (CubicSpline.Multipoint<?, ?>) o;
-        return Objects.equals(coordinate, that.coordinate()) && Arrays.equals(locations, that.locations())
-                && Objects.equals(values, that.values()) && Arrays.equals(derivatives, that.derivatives());
-    }
-
-    @Override
-    public int hashCode() {
-        int result = 1;
-
-        result = 31 * result + Objects.hashCode(coordinate);
-        result = 31 * result + Arrays.hashCode(locations);
-        result = 31 * result + Objects.hashCode(values);
-        result = 31 * result + Arrays.hashCode(derivatives);
-
-        return result;
     }
 }

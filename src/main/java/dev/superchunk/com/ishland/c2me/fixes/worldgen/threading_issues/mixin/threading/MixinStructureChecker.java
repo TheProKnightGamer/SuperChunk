@@ -1,5 +1,7 @@
 package dev.superchunk.com.ishland.c2me.fixes.worldgen.threading_issues.mixin.threading;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import it.unimi.dsi.fastutil.longs.Long2BooleanMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMaps;
@@ -42,8 +44,10 @@ public class MixinStructureChecker {
         this.featureChecks = Object2ObjectMaps.synchronize(new Object2ObjectOpenHashMap<>(), this.mapMutex);
     }
 
-    @Redirect(method = "storeFullResults", at = @At(value = "INVOKE", target = "Ljava/util/Collection;forEach(Ljava/util/function/Consumer;)V"))
-    private void redirectForEach(Collection<Long2BooleanMap> instance, Consumer<Long2BooleanMap> consumer) {
+    // SuperChunk (2026-11-26): @WrapOperation where upstream has @Redirect, so that another mod's
+    // @Redirect or @ModifyArg on the same call still applies (two redirects cannot share a call).
+    @WrapOperation(method = "storeFullResults", at = @At(value = "INVOKE", target = "Ljava/util/Collection;forEach(Ljava/util/function/Consumer;)V"))
+    private void redirectForEach(Collection<Long2BooleanMap> instance, Consumer<Long2BooleanMap> consumer, Operation<Void> original) {
         //noinspection SynchronizeOnNonFinalField
         synchronized (this.mapMutex) {
             final Iterator<Long2BooleanMap> iterator = instance.iterator();

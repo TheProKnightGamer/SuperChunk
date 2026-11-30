@@ -43,6 +43,29 @@ The gain since then is exact work on both paths: cheaper ores, surfaces, lightin
 chunk saves on the CPU, and on the GPU the corner hoist, the Beardifier in the decide kernel and
 small-batch work-groups (each written up in `analysis/`).
 
+**Other dimensions.** The numbers above are the overworld. The Nether and the End have no noise
+aquifers, and until 2026-11-27 none of the noise fill's cell shortcuts applied there; the End also
+recomputed its island test about 90,000 times per chunk. With those fixed and the Nether's surface
+rules answered by height away from cave floors and ceilings, an End pregen takes about half the
+time (64 s to 30 s for 66,049 chunks) and a Nether pregen about two thirds (91 s to 58 s), with
+identical terrain. Datapack and mod dimensions built the same way (`aquifers_enabled: false`) get
+the same shortcuts. The GPU adds nothing in these dimensions yet
+(`analysis/nether-end-2026-11-26.md`).
+
+**Loading saved chunks.** A player joining an area that is already on disk costs the server about
+an eighth less CPU since 2026-11-28 (21.3 instead of 24.7 CPU seconds for 3,653 chunks). Three
+changes do it:
+- block counting without a hash map
+- a chunk-save buffer that takes no lock
+- lighting edge checks that skip the rows where the stored light already settles the answer
+
+All three keep the same blocks, light and saved bytes (`analysis/cold-load-2026-11-28.md`).
+
+**In testing: `player.clientLink`.** The server half of a faster chunk delivery for players who run a
+companion client mod. That client mod is still being tested and is not released, and it is not
+confirmed that it will be; these options may change or be removed. Without it nothing changes:
+every player is sent chunks exactly as before.
+
 ## Install
 
 1. Install NeoForge **1.21.1** (Java 21), client or dedicated server.
@@ -96,7 +119,10 @@ its mixins are checked against the 989 most-downloaded NeoForge 1.21.1 mods.
 [compatibility.txt](compatibility.txt) lists what was tested, what was fixed, and the few known
 incompatibilities. Where another mod changes the same vanilla code as one of SuperChunk's
 optimizations, SuperChunk wraps that code instead of replacing it and steps aside while the other
-mod's change is present, so both load.
+mod's change is present, so both load. Most of the vanilla methods the bundled mods replace
+outright, and most of the calls they redirect, are handed back the same way: when another mod
+hooks one, that replacement is left out and the game's own code runs
+(`analysis/overwrite-standdown-2026-11-26.md`).
 
 Fixed since 0.6.1:
 - world-creation crashes with Collections of Optimizations, Bye Pregen, and Villager Guard
@@ -114,7 +140,7 @@ Not compatible: **Better Chunk Loading**, which replaces the same chunk system S
   faster here, skipping work whose result is already known (`analysis/lighting-2026-10-23.md`)
 - **Lithium** — general game-logic optimizations
 - **Noisium** — worldgen noise, biomes, direct palette placement
-- **VMP** — area-based player watching and chunk sending
+- **VMP** — the area-based lookup of which players track a chunk (what is tracked and sent is the game's own)
 - **FlowSched** — the async scheduler C2ME and ScalableLux build on
 - **`dev.superchunk.gpu`** — original OpenCL worldgen offload
 - **`dev.superchunk.worldgen`** — CPU worldgen shortcuts that keep vanilla's output; ore placement

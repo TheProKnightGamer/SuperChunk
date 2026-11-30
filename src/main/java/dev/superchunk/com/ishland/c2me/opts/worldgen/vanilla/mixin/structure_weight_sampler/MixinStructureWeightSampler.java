@@ -12,7 +12,6 @@ import net.minecraft.world.level.levelgen.structure.pools.JigsawJunction;
 import java.util.concurrent.atomic.AtomicLong;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 
@@ -447,8 +446,14 @@ public abstract class MixinStructureWeightSampler implements dev.superchunk.gpu.
     private static boolean superchunk$unhooked() {
         byte state = superchunk$hooks;
         if (state == dev.superchunk.worldgen.ForeignHooks.UNKNOWN) {
+            // compute and the helpers the replica's reach tests reason about: a hook that changes
+            // what one of them returns outside vanilla's range must see every call vanilla makes
             state = dev.superchunk.worldgen.ForeignHooks.state("The beardifier replica (Beardifier.compute)",
-                    "net.minecraft.world.level.levelgen.Beardifier#compute");
+                    "net.minecraft.world.level.levelgen.Beardifier#compute",
+                    "net.minecraft.world.level.levelgen.Beardifier#getBuryContribution",
+                    "net.minecraft.world.level.levelgen.Beardifier#getBeardContribution",
+                    "net.minecraft.world.level.levelgen.Beardifier#computeBeardContribution",
+                    "net.minecraft.world.level.levelgen.Beardifier#isInKernelRange");
             superchunk$hooks = state;
         }
         return state == dev.superchunk.worldgen.ForeignHooks.CLEAR;
@@ -538,29 +543,13 @@ public abstract class MixinStructureWeightSampler implements dev.superchunk.gpu.
     }
 
     /**
-     * @author ishland
-     * @reason optimize impl
-     *
-     * <p>Declared {@code protected} to match the target's (NeoForge-widened) visibility —
-     * a {@code private} overwrite of a protected method logs a "Static binding violation"
-     * warning on every worldgen thread's first classload.
+     * Vanilla's, or the faster equal {@link MixinBeardifierBury} puts in its place. Not replaced
+     * here: the bury mixin is a class of its own so that it can give way to another mod's hook
+     * ({@code dev.superchunk.OverwriteStandDown}) without taking the rest of this mixin with it.
      */
-    @Overwrite
+    @Shadow
     protected static double getBuryContribution(double x, double y, double z) {
-        // SuperChunk: provably-zero early-out before the sqrt. Callers pass non-negative,
-        // already-scaled horizontal distances (BURY: x=m, z=n; ENCAPSULATE: x=m/2, z=n/2),
-        // so x,z >= 0. If either exceeds 6 then x*x+y*y+z*z > 36 => d > 6 => the result is
-        // 0.0 — identical to the computed branch below, just without the sqrt. (y is left to
-        // the sqrt since it can be negative and is rarely the limiting axis.)
-        if (x > 6.0 || z > 6.0) {
-            return 0.0;
-        }
-        double d = Math.sqrt(x * x + y * y + z * z);
-        if (d > 6.0) {
-            return 0.0;
-        } else {
-            return 1.0 - d / 6.0;
-        }
+        throw new AbstractMethodError();
     }
 
 }

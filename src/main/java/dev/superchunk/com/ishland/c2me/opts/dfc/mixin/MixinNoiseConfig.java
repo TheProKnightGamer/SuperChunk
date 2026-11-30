@@ -20,6 +20,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(value = RandomState.class, priority = 900)
 public class MixinNoiseConfig implements IRouterCompile {
 
+    @org.spongepowered.asm.mixin.Unique
+    private static boolean superchunk$splineHookLogged;
+
+
     @Mutable
     @Shadow @Final private NoiseRouter router;
 
@@ -37,6 +41,19 @@ public class MixinNoiseConfig implements IRouterCompile {
     /** Compiles this level's router and climate sampler, from postCreate or {@link MixinNoiseConfigLate}. */
     @Override
     public void superchunk$compileRouter() {
+        // SuperChunk: compiled functions and GPU kernels compute splines themselves; they never call
+        // CubicSpline.Multipoint.apply. When another mod hooks that method (the spline speed-up then
+        // gives way, dev.superchunk.OverwriteStandDown), its code runs only in the game's own
+        // density functions, so this level keeps them. Splines exist before any RandomState does.
+        if (dev.superchunk.OverwriteStandDown.stoodDown("MixinSplineImplementation")) {
+            if (!superchunk$splineHookLogged) {
+                superchunk$splineHookLogged = true;
+                org.slf4j.LoggerFactory.getLogger("SuperChunk-Compat").warn("[SuperChunk] Density functions are not "
+                        + "compiled (and GPU worldgen is off): another mod changes CubicSpline.Multipoint, and compiled "
+                        + "functions would not run its code. The game's own density functions are used.");
+            }
+            return;
+        }
         Stopwatch stopwatch = Stopwatch.createStarted();
         // SuperChunk: optional in-process DFC vanilla-parity self-test. Captures the
         // ORIGINAL (uncompiled, vanilla) density functions, then after compilation

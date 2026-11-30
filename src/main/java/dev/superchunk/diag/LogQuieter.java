@@ -79,10 +79,16 @@ public final class LogQuieter {
         }
     }
 
-    /** True for the logger names SuperChunk's code (including bundled C2ME/FlowSched) uses. */
+    /**
+     * True for the logger names SuperChunk's code (including bundled C2ME/FlowSched) uses.
+     *
+     * <p>Every named SuperChunk logger is {@code SuperChunk-<Area>}. The hyphen is part of the
+     * test: a bare {@code "SuperChunk"} prefix also matched other mods' loggers whose names start
+     * with it, and hid their start-up lines.
+     */
     static boolean ownLogger(String name) {
         return name != null && (name.startsWith("dev.superchunk.")
-                || name.startsWith("SuperChunk")
+                || name.startsWith("SuperChunk-")
                 || name.startsWith("C2ME ")
                 || name.startsWith("ChunkAccess System of ")
                 || OWN_NAMES.contains(name));

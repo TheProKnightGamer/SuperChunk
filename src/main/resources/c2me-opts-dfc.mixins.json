@@ -18,6 +18,7 @@
     "MixinNoiseConfig",
     "MixinNoiseConfigLate",
     "MixinNoiseRouterOriginal",
+    "MixinSplineEquality",
     "MixinSplineImplementation"
   ]
 }

@@ -52,6 +52,8 @@ public final class SuperChunk {
         LithiumNeoForgeMod.init();
         // --- C2ME no-tick view distance: extended render distance protocol ---
         modEventBus.addListener(ExtRenderDistance::register);
+        // --- Fast path for clients that run the SuperChunk Client mod (player.clientLink; in testing) ---
+        modEventBus.addListener(dev.superchunk.clientlink.ClientLinkPayloads::register);
         NoTickVDInitializer.init();
         // Client half (slider cap widening is the client mixin; this sends the
         // ext_render_distance request on login when the slider is above 32). The class
@@ -112,6 +114,7 @@ public final class SuperChunk {
                 dev.superchunk.worldgen.LerpTables.reportVerify();
                 dev.superchunk.worldgen.AirCells.reportVerify();
                 dev.superchunk.worldgen.CellSignSkip.report();
+                dev.superchunk.worldgen.EndIslandCache.reportVerify();
                 dev.superchunk.worldgen.RegionCenterChunk.report();
                 dev.superchunk.worldgen.CornerColumns.report();
                 dev.superchunk.com.ishland.c2me.opts.worldgen.vanilla.aquifer.PreliminarySurfaceLevels.report();

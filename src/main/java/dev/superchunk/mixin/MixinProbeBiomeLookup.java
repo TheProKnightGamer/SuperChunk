@@ -10,6 +10,9 @@ import org.spongepowered.asm.mixin.Mixin;
  */
 @Mixin(targets = {
         "net.minecraft.world.level.biome.BiomeManager",
+        // the region lookup that does not create files (ExistingRegionFiles)
+        "net.minecraft.world.level.chunk.storage.RegionFileStorage",
+        "net.minecraft.world.level.chunk.storage.RegionFile",
         // the decoration biome shortcut hands the filter a stand-in biome (DecorationBiomes)
         "net.minecraft.world.level.levelgen.placement.BiomeFilter",
         "net.minecraft.world.level.biome.Climate$ParameterList",
@@ -77,6 +80,11 @@ import org.spongepowered.asm.mixin.Mixin;
         "net.minecraft.world.level.levelgen.SurfaceRules$Context$TemperatureHelperCondition",
         "net.minecraft.world.level.levelgen.SurfaceRules$LazyXZCondition",
         "net.minecraft.core.Holder$Reference",
+        // the End's island height copy (EndIslandCache)
+        "net.minecraft.world.level.levelgen.DensityFunctions$EndIslandDensityFunction",
+        "net.minecraft.world.level.levelgen.synth.SimplexNoise",
+        // the aquifer of dimensions without noise aquifers (the disabled-aquifer cell shortcuts)
+        "net.minecraft.world.level.levelgen.Aquifer$1",
         "net.minecraft.world.level.levelgen.placement.PlacedFeature",
         "net.minecraft.world.level.levelgen.placement.PlacementFilter",
         "net.minecraft.world.level.levelgen.placement.RepeatingPlacement",

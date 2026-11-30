@@ -10,6 +10,7 @@
     "jigsaw.MixinJigsawPlacement",
     "jigsaw.MixinJigsawPlacementPlacer",
     "jigsaw.MixinJigsawPlacementPlacerSkipBlocked",
+    "structure_weight_sampler.MixinBeardifierBury",
     "structure_weight_sampler.MixinStructureWeightSampler",
     "the_end_biome_cache.MixinTheEndBiomeSource"
   ]
