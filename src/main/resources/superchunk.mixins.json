@@ -68,6 +68,7 @@
     "MixinClimateSampler",
     "MixinDisabledAquiferAir",
     "MixinEndIslandCache",
+    "MixinFlatLevelSourceFill",
     "MixinFluidPickerColumn",
     "MixinSimplexNoiseIslandCache",
     "MixinNoiseChunkClimateColumns",

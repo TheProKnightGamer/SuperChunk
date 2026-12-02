@@ -391,6 +391,7 @@ tasks.named('test') { failOnNoDiscoveredTests = false }
     mixinMemberClashRegressionTest: 'dev.superchunk.MixinMemberClashTest',
     featureRegionReadsRegressionTest: 'dev.superchunk.worldgen.FeatureRegionReadsTest',
     oreRunsRegressionTest: 'dev.superchunk.worldgen.OreRunsTest',
+    flatFillRegressionTest: 'dev.superchunk.worldgen.FlatFillTest',
     overwriteStandDownRegressionTest: 'dev.superchunk.OverwriteStandDownTest'
 ].each { taskName, testMain ->
     def regression = tasks.register(taskName, JavaExec) {
