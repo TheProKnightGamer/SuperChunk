@@ -1,6 +1,31 @@
 # NeoForge 1.21.1 → Forge 1.20.1 port notes
 
-## LOADING SAVED CHUNKS COSTS LESS CPU (2026-11-28, latest) — same three changes as neo; `neo-1.21.1/analysis/cold-load-2026-11-28.md` has the write-up
+## SUPERFLAT LAYER FILL (2026-12-02, latest) — same change as neo; `neo-1.21.1/analysis/superflat-2026-12-02.md` has the write-up
+
+- **Files:** `worldgen/FlatFill`, `mixin/MixinFlatLevelSourceFill`, the same as neo's except for three things:
+  - The section counters use `isAir()`, where NeoForge's `LevelChunkSection.setBlockState` uses `isEmpty()`.
+  - The status comes from `getStatus()`.
+  - `fillFromNoise` takes the `Executor` first, and `@WrapMethod` maps it to `m_213974_` (checked in the shipped
+    jar's refmap).
+- **Stand-down:** `MixinTargetScan.SRG_NAMES` gains `FlatLevelSource#fillFromNoise` (`m_213974_`) and
+  `Heightmap#update` (`m_64249_`). `FlatLevelSource` is added to the probe. The other guarded methods already
+  had entries.
+- **Switches:** `-Dsuperchunk.worldgen.flatFill=false`; self-check `-Dsuperchunk.worldgen.flatFill.verify=true`.
+- **Test:** `flatFillRegressionTest` passes here too.
+- **Tested 2026-12-02** (Forge 47.3.0, 5 GB heap, GPU off, instance `~/mod_dev/sc-gpu-test/scratch/fgflat`):
+  - Self-check on 8 presets (classic, Tunnelers' Dream, air gaps, air-like layers, partial section, 501 layers,
+    void, 33 blocks): 46,216 pregen chunks, 0 mismatches, no chunk handed back to the game's loop.
+  - The self-check now skips a chunk whose layer list changed during the game's fill. Vanilla's
+    `adjustGenerationSettings` nulls the layers that do not block motion once per world start; 1.20.1 has the
+    same code. Final jar: 8 short fresh air-gap starts plus air gaps and air-like layers at 4,225 chunks each:
+    0 mismatches, and 4 of the 8 starts skipped a chunk.
+  - Saved worlds, fast against off (Tunnelers' Dream, air gaps and 33 blocks without decoration, 1,089 full
+    chunks each): identical.
+  - Tunnelers' Dream r2048 (66,049 chunks), two alternating pairs: off 8.92 and 8.54 ms CPU per chunk
+    (998 and 1,063 cps), fast 6.63 and 6.49 ms (1,569 and 1,647 cps).
+  - Classic flat: 2.98 against 3.00 ms, no change.
+
+## LOADING SAVED CHUNKS COSTS LESS CPU (2026-11-28) — same three changes as neo; `neo-1.21.1/analysis/cold-load-2026-11-28.md` has the write-up
 
 - **Block counting without a hash map:** `mixin/MixinPalettedContainerCount` and `chunkio/PaletteCounting`.
   - It is a `@WrapMethod` on `PalettedContainer.count`, and it stands down when another mod hooks that method.

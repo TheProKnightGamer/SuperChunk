@@ -231,6 +231,8 @@ public final class MixinTargetScan {
             Map.entry("net.minecraft.world.level.biome.Climate$Sampler#sample", "m_183445_"),
             Map.entry("net.minecraft.world.level.levelgen.NoiseChunk#cachedClimateSampler", "m_224359_"),
             Map.entry("net.minecraft.world.level.chunk.ProtoChunk#setBlockState", "m_6978_"),
+            Map.entry("net.minecraft.world.level.levelgen.FlatLevelSource#fillFromNoise", "m_213974_"),
+            Map.entry("net.minecraft.world.level.levelgen.Heightmap#update", "m_64249_"),
             Map.entry("net.minecraft.world.level.chunk.LevelChunkSection#setBlockState", "m_62986_,m_62991_"),
             Map.entry("net.minecraft.world.level.chunk.PalettedContainer#getAndSet", "m_63091_,m_63096_"),
             Map.entry("net.minecraft.world.level.chunk.PalettedContainer#getAndSetUnchecked", "m_63127_"),
