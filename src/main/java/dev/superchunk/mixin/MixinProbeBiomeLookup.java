@@ -83,6 +83,8 @@ import org.spongepowered.asm.mixin.Mixin;
         // the End's island height copy (EndIslandCache)
         "net.minecraft.world.level.levelgen.DensityFunctions$EndIslandDensityFunction",
         "net.minecraft.world.level.levelgen.synth.SimplexNoise",
+        // the superflat layer fill (FlatFill)
+        "net.minecraft.world.level.levelgen.FlatLevelSource",
         // the aquifer of dimensions without noise aquifers (the disabled-aquifer cell shortcuts)
         "net.minecraft.world.level.levelgen.Aquifer$1",
         "net.minecraft.world.level.levelgen.placement.PlacedFeature",
