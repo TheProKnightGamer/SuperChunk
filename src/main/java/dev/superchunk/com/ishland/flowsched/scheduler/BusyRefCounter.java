@@ -56,7 +56,7 @@ public class BusyRefCounter {
         Runnable onCompleteOnce = null;
         synchronized (this) {
             Assertions.assertTrue(counter > 0);
-            if (--counter == 0) {
+            if (--counter == 0 && !onComplete.isEmpty()) {
                 onCompleteArray = onComplete.toArray(Runnable[]::new);
                 onComplete.clear();
             }

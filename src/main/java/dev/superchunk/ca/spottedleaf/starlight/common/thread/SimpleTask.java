@@ -5,7 +5,7 @@ import dev.superchunk.com.ishland.flowsched.executor.Task;
 
 import java.util.Objects;
 
-public class SimpleTask implements Task {
+public class SimpleTask extends dev.superchunk.com.ishland.flowsched.structs.DynamicPriorityQueue.Entry implements Task {
 
     private final Runnable task;
     private final LockToken[] lockTokens;

@@ -6,10 +6,28 @@ import java.util.Objects;
 public final class KeyStatusPair<K, V, Ctx> {
     private final K key;
     private final ItemStatus<K, V, Ctx> status;
+    /**
+     * SuperChunk: {@code -1}, or the dependency's slot as seen from the item that depends on it
+     * ({@link StatusAdvancingScheduler#dependencySlot}). A pair with a slot names its dependency
+     * by that slot alone and can be shared by every item: its key is not the dependency's key
+     * (the chunk system keeps the offset from the item there) and
+     * {@link StatusAdvancingScheduler#dependencyKey} gives the real one. All the pairs of one
+     * dependency array have a slot, or none has.
+     */
+    private final int slot;
 
     public KeyStatusPair(K key, ItemStatus<K, V, Ctx> status) {
+        this(key, status, -1);
+    }
+
+    public KeyStatusPair(K key, ItemStatus<K, V, Ctx> status, int slot) {
         this.key = key;
         this.status = status;
+        this.slot = slot;
+    }
+
+    public int slot() {
+        return slot;
     }
 
     public K key() {
@@ -44,7 +62,7 @@ public final class KeyStatusPair<K, V, Ctx> {
     public String toString() {
         return "KeyStatusPair[" +
                "key=" + key + ", " +
-               "status=" + status + ']';
+               "status=" + status + (slot >= 0 ? ", slot=" + slot : "") + ']';
     }
 
 }

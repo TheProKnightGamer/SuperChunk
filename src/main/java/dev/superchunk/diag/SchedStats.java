@@ -17,10 +17,11 @@ public final class SchedStats {
 
     public static final int ENQUEUE = 0, TICK = 1, TICK_BUSY = 2, TICK_IDLE = 3, TICK_ADVANCE = 4, TICK_DOWNGRADE = 5,
             TICKET_ADD_DEP = 6, TICKET_ADD_EXT = 7, TICKET_REMOVE = 8, MARK_DIRTY = 9, MARK_DIRTY_SCHEDULED = 10,
-            DEP_ADD = 11, DEP_REMOVE = 12, CONTEXT = 13, TICK_STALE = 14, TICK_CLEANUP = 15, TICKET_SAME_TARGET = 16;
+            DEP_ADD = 11, DEP_REMOVE = 12, CONTEXT = 13, TICK_STALE = 14, TICK_CLEANUP = 15, TICKET_SAME_TARGET = 16,
+            ROOT_QUEUED = 17, ROOT_INLINE = 18, WAKE = 19;
     private static final String[] NAMES = {"enqueue", "tick", "tickBusy", "tickIdle", "tickAdvance", "tickDowngrade",
             "ticketAddDep", "ticketAddExt", "ticketRemove", "markDirty", "markDirtyScheduled", "depAdd", "depRemove",
-            "context", "tickStale", "tickCleanup", "ticketNoTick"};
+            "context", "tickStale", "tickCleanup", "ticketNoTick", "rootQueued", "rootInline", "wake"};
     private static final LongAdder[] COUNTS = new LongAdder[NAMES.length];
     private static final long[] LAST = new long[NAMES.length];
 
@@ -56,5 +57,9 @@ public final class SchedStats {
 
     public static void count(int what) {
         COUNTS[what].increment();
+    }
+
+    public static void add(int what, int n) {
+        COUNTS[what].add(n);
     }
 }

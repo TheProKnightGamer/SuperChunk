@@ -20,6 +20,15 @@ public class WorkerThread extends Thread {
 
     @Override
     public void run() {
+        if (this.executorManager.lean()) {
+            // SuperChunk: take tasks while there are any; ask to be woken only when there are none
+            while (!this.shutdown) {
+                if (!pollTasks()) {
+                    this.executorManager.awaitWork();
+                }
+            }
+            return;
+        }
         main_loop:
         while (true) {
             this.executorManager.waitObj.acquireUninterruptibly();

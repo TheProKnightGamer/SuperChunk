@@ -17,7 +17,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.StampedLock;
 
@@ -101,10 +100,12 @@ public abstract class StatusAdvancingScheduler<K, V, Ctx, UserData> {
 
     /**
      * SuperChunk: a small index for {@code dependency} as seen from {@code item}, in
-     * {@code [0, dependencySlotCount())}, or -1. An item keeps its dependencies' bookkeeping by
-     * this index instead of hashing the key (see {@link ItemHolder#dependencyHoldersBySlot}). It
-     * must be a function of the two keys alone, with different dependencies of one item getting
-     * different indexes.
+     * {@code [0, dependencySlotCount())}, or -1. A status may name its dependencies by this index
+     * instead of by key ({@link KeyStatusPair#slot()}); the item then keeps their bookkeeping in
+     * arrays and its tickets are bits on the other side (see
+     * {@link ItemHolder#addDependencyTickets}). It must be a function of the two keys alone, with
+     * different dependencies of one item getting different indexes, and mutual: when
+     * {@code dependency} has a slot from {@code item}, {@code item} has one from {@code dependency}.
      */
     protected int dependencySlot(K item, K dependency) {
         return -1;
@@ -113,6 +114,106 @@ public abstract class StatusAdvancingScheduler<K, V, Ctx, UserData> {
     /** SuperChunk: the number of indexes {@link #dependencySlot} hands out. */
     protected int dependencySlotCount() {
         return 0;
+    }
+
+    /** SuperChunk: the key with index {@code slot} as seen from {@code item}: {@link #dependencySlot} the other way round. */
+    protected K dependencyKey(K item, int slot) {
+        throw new UnsupportedOperationException("this scheduler hands out no dependency slots");
+    }
+
+    /**
+     * SuperChunk: the slot an item has as seen from its dependency at {@code slot}, or -1 to have
+     * it worked out from the two keys with {@link #dependencySlot}.
+     */
+    protected int oppositeDependencySlot(int slot) {
+        return -1;
+    }
+
+    /**
+     * SuperChunk: a guess at the item registered for the dependency at {@code slot} of
+     * {@code item}, or null. It must be an item of that key, but may be one that has been
+     * removed since: the caller finds that out and looks the key up. Lets an owner that can
+     * find most items faster than the table can (the chunk system: by position) skip the lookup.
+     */
+    protected ItemHolder<K, V, Ctx, UserData> recallHolder(K item, int slot) {
+        return null;
+    }
+
+    /** SuperChunk: {@code holder} was just looked up or created for a dependency (see {@link #recallHolder}). */
+    protected void rememberHolder(ItemHolder<K, V, Ctx, UserData> holder) {
+    }
+
+    /** SuperChunk: kill switch for {@link ItemStatus#downgradeIsTrivial} ({@code -Dsuperchunk.scheduler.trivialDowngrades=false}). */
+    static final boolean TRIVIAL_DOWNGRADES =
+            !"false".equalsIgnoreCase(System.getProperty("superchunk.scheduler.trivialDowngrades", "true"));
+
+    /** SuperChunk: the key of {@code dependency}, one of the dependencies of {@code holder}. */
+    private K dependencyKey(ItemHolder<K, V, Ctx, ?> holder, KeyStatusPair<K, V, Ctx> dependency) {
+        return dependency.slot() >= 0 ? this.dependencyKey(holder.getKey(), dependency.slot()) : dependency.key();
+    }
+
+    /**
+     * SuperChunk: adds the dependency ticket of {@code source} for {@code status} on the item at
+     * its {@code slot}, and names that item in the source's slot table. The item is the one the
+     * source already holds for the slot when it has one (a held ticket keeps an item registered,
+     * so no lookup by key), else it is looked up or created. Call under the source's dependency
+     * lock.
+     *
+     * @return whether the item is at {@code status} already
+     */
+    @SuppressWarnings("unchecked")
+    boolean addSlotTicket(ItemHolder<K, V, Ctx, ?> source, int slot, ItemStatus<K, V, Ctx> status) {
+        if (this.getUnloadedStatus().equals(status)) {
+            throw new IllegalArgumentException("Cannot add ticket to unloaded status");
+        }
+        if (dev.superchunk.diag.SchedStats.ENABLED) dev.superchunk.diag.SchedStats.count(dev.superchunk.diag.SchedStats.TICKET_ADD_DEP);
+        ItemHolder<K, V, Ctx, UserData> holder = (ItemHolder<K, V, Ctx, UserData>) source.slotHolder(slot);
+        if (holder == null) {
+            holder = this.recallHolder(source.getKey(), slot);
+        }
+        final int slotCount = this.dependencySlotCount();
+        int slotOfSource = this.oppositeDependencySlot(slot);
+        while (true) {
+            if (holder == null) {
+                holder = this.getOrCreateHolder(this.dependencyKey(source.getKey(), slot));
+                this.rememberHolder(holder);
+            }
+            if (slotOfSource < 0) {
+                slotOfSource = this.dependencySlot(holder.getKey(), source.getKey());
+                if (slotOfSource < 0) {
+                    throw new IllegalStateException("dependency slots are not mutual");
+                }
+            }
+            final int result = holder.addSlotTicket(status, slotOfSource, slotCount, source, slot);
+            if (result == ItemHolder.SLOT_TICKET_CLOSED) {
+                holder = null; // removed before the ticket could land: the key has a new item, or none
+                continue;
+            }
+            source.setSlotHolder(slot, holder);
+            if ((result & ItemHolder.SLOT_TICKET_TICK) != 0 || !SKIP_SETTLED_TICKS) {
+                holder.consolidateMarkDirty(this);
+            } else if (dev.superchunk.diag.SchedStats.ENABLED) {
+                dev.superchunk.diag.SchedStats.count(dev.superchunk.diag.SchedStats.TICKET_SAME_TARGET);
+            }
+            return (result & ItemHolder.SLOT_TICKET_REACHED) != 0;
+        }
+    }
+
+    /** SuperChunk: removes the ticket {@link #addSlotTicket} added on {@code dependency}, the item at {@code slot} of {@code source}. */
+    @SuppressWarnings("unchecked")
+    void removeSlotTicket(ItemHolder<K, V, Ctx, ?> source, ItemHolder<K, V, Ctx, ?> dependency, int slot, ItemStatus<K, V, Ctx> status) {
+        if (dev.superchunk.diag.SchedStats.ENABLED) dev.superchunk.diag.SchedStats.count(dev.superchunk.diag.SchedStats.TICKET_REMOVE);
+        final ItemHolder<K, V, Ctx, UserData> holder = (ItemHolder<K, V, Ctx, UserData>) dependency;
+        int slotOfSource = this.oppositeDependencySlot(slot);
+        if (slotOfSource < 0) {
+            slotOfSource = this.dependencySlot(holder.getKey(), source.getKey());
+        }
+        if (holder.removeSlotTicket(status, slotOfSource, source) || !SKIP_SETTLED_TICKS) {
+            // holder may have been removed at this point, only mark it dirty if it still exists
+            holder.tryMarkDirty(this);
+        } else if (dev.superchunk.diag.SchedStats.ENABLED) {
+            dev.superchunk.diag.SchedStats.count(dev.superchunk.diag.SchedStats.TICKET_SAME_TARGET);
+        }
     }
 
     protected abstract Ctx makeContext(ItemHolder<K, V, Ctx, UserData> holder, ItemStatus<K, V, Ctx> nextStatus, KeyStatusPair<K, V, Ctx>[] dependencies, boolean isUpgrade);
@@ -153,7 +254,9 @@ public abstract class StatusAdvancingScheduler<K, V, Ctx, UserData> {
     void tickHolder0(ItemHolder<K, V, Ctx, UserData> holder) {
         final K key = holder.getKey();
         if (dev.superchunk.diag.SchedStats.ENABLED) dev.superchunk.diag.SchedStats.count(dev.superchunk.diag.SchedStats.TICK);
-        if (getHolder(key) != holder) {
+        // SuperChunk: an item is removed from the table right after it is closed, under its
+        // monitor, and never opened again, so "closed" says the same as looking the key up did
+        if (!holder.isOpen()) {
             if (dev.superchunk.diag.SchedStats.ENABLED) dev.superchunk.diag.SchedStats.count(dev.superchunk.diag.SchedStats.TICK_STALE);
             return;
         }
@@ -238,11 +341,54 @@ public abstract class StatusAdvancingScheduler<K, V, Ctx, UserData> {
             if (dev.superchunk.diag.SchedStats.ENABLED) dev.superchunk.diag.SchedStats.count(dev.superchunk.diag.SchedStats.TICK_DOWNGRADE);
             holder.busyRefCounter().incrementRefCount();
             try {
-                downgradeStatus0(holder, current, nextStatus, key);
+                if (TRIVIAL_DOWNGRADES && current.downgradeIsTrivial()) {
+                    downgradeTrivially(holder, current, nextStatus);
+                } else {
+                    downgradeStatus0(holder, current, nextStatus, key);
+                }
             } finally {
                 holder.busyRefCounter().decrementRefCount();
             }
         }
+    }
+
+    /**
+     * SuperChunk: {@link #downgradeStatus0} for a status whose downgrade does nothing
+     * ({@link ItemStatus#downgradeIsTrivial}): the same steps in the same order on the same
+     * thread, without the context nothing would read and the stages nothing would wait in.
+     * The item is busy for the length of the call (the caller counts it), and the tick it asks
+     * for at the end runs after that, as the one after a staged downgrade does.
+     */
+    private void downgradeTrivially(ItemHolder<K, V, Ctx, UserData> holder, ItemStatus<K, V, Ctx> current, ItemStatus<K, V, Ctx> nextStatus) {
+        Assertions.assertTrue(holder.getDependencies(current) != null, "No dependencies for downgrade");
+        Throwable failure = null;
+        try {
+            final boolean success = holder.setStatus(nextStatus, false);
+            Assertions.assertTrue(success, "setStatus on downgrade failed");
+        } catch (Throwable t) {
+            failure = t;
+        }
+        try {
+            finishDowngrade(holder, current, nextStatus, failure);
+        } catch (Throwable t) {
+            t.printStackTrace();
+        }
+    }
+
+    /** The end of a downgrade from {@code current} that was not cancelled: {@code throwable} is what it failed with, or null. */
+    private void finishDowngrade(ItemHolder<K, V, Ctx, UserData> holder, ItemStatus<K, V, Ctx> current, ItemStatus<K, V, Ctx> nextStatus, Throwable throwable) {
+        final ExceptionHandlingAction action = this.tryHandleTransactionException(holder, nextStatus, false, throwable);
+        switch (action) {
+            case PROCEED -> {
+                releaseDependencies(holder, current);
+            }
+            case MARK_BROKEN -> {
+                holder.setFlag(ItemHolder.FLAG_BROKEN);
+                clearDependencies0(holder, current);
+            }
+        }
+        holder.consolidateMarkDirty(this);
+        onItemDowngrade(holder, nextStatus);
     }
 
     private void tickHandleBusy0(ItemHolder<K, V, Ctx, UserData> holder) {
@@ -305,18 +451,7 @@ public abstract class StatusAdvancingScheduler<K, V, Ctx, UserData> {
                             }
                         }
 
-                        final ExceptionHandlingAction action = this.tryHandleTransactionException(holder, nextStatus, false, throwable);
-                        switch (action) {
-                            case PROCEED -> {
-                                releaseDependencies(holder, current);
-                            }
-                            case MARK_BROKEN -> {
-                                holder.setFlag(ItemHolder.FLAG_BROKEN);
-                                clearDependencies0(holder, current);
-                            }
-                        }
-                        holder.consolidateMarkDirty(this);
-                        onItemDowngrade(holder, nextStatus);
+                        finishDowngrade(holder, current, nextStatus, throwable);
                     } catch (Throwable t) {
                         t.printStackTrace();
                     }
@@ -474,12 +609,8 @@ public abstract class StatusAdvancingScheduler<K, V, Ctx, UserData> {
         final KeyStatusPair<K, V, Ctx>[] toRemove = status.getDependenciesToRemove(holder);
         holder.setDependencies(status, null);
         holder.setDependencies(status, newDep);
-        for (KeyStatusPair<K, V, Ctx> pair : toAdd) {
-            holder.addDependencyTicket(this, pair.key(), pair.status(), NO_OP);
-        }
-        for (KeyStatusPair<K, V, Ctx> pair : toRemove) {
-            holder.removeDependencyTicket(this, pair.key(), pair.status());
-        }
+        holder.addDependencyTickets(this, toAdd, null);
+        holder.removeDependencyTickets(this, toRemove);
     }
 
     public ItemHolder<K, V, Ctx, UserData> getHolder(K key) {
@@ -550,14 +681,15 @@ public abstract class StatusAdvancingScheduler<K, V, Ctx, UserData> {
                 continue;
             }
             for (KeyStatusPair<K, V, Ctx> dependency : dependencies) {
-                final ItemHolder<K, V, Ctx, UserData> other = this.getHolder(dependency.key());
+                final K dependencyKey = this.dependencyKey(holder, dependency);
+                final ItemHolder<K, V, Ctx, UserData> other = this.getHolder(dependencyKey);
                 if (other == null || !other.isOpen() || other.getStatus().ordinal() >= dependency.status().ordinal()) {
                     continue; // satisfied, or not an item we can reason about
                 }
                 if ((other.getFlags() & ItemHolder.FLAG_BROKEN) != 0) {
-                    return dependency.key();
+                    return dependencyKey;
                 }
-                if (seen.add(dependency.key())) {
+                if (seen.add(dependencyKey)) {
                     queue.add(other);
                 }
             }
@@ -600,34 +732,52 @@ public abstract class StatusAdvancingScheduler<K, V, Ctx, UserData> {
                         continue;
                     }
                     @SuppressWarnings("unchecked") final K key = (K) ticket.getSource();
-                    if (stuck.contains(key)) {
-                        continue;
-                    }
-                    final ItemHolder<K, V, Ctx, UserData> waiter = this.getHolder(key);
-                    if (waiter == null || !waiter.isOpen() || (waiter.getFlags() & ItemHolder.FLAG_BROKEN) != 0
-                            || !waitsOn(waiter, blocker)) {
-                        continue;
-                    }
-                    stuck.add(key);
-                    if (waiter.failPendingFuturesAbove(waiter.getStatus()) > 0) {
+                    if (this.failWaiter(key, blocker, stuck, queue)) {
                         failed++;
                     }
-                    queue.add(waiter);
+                }
+                // the dependency tickets kept by slot: the slot says whose each one is
+                for (int slot : blocker.peekSlotTicketSources(statuses[s])) {
+                    if (this.failWaiter(this.dependencyKey(blocker.getKey(), slot), blocker, stuck, queue)) {
+                        failed++;
+                    }
                 }
             }
         }
         return failed;
     }
 
+    /**
+     * One step of {@link #failWaitersBehind}: {@code key} holds a dependency ticket on
+     * {@code blocker}. If it is stuck behind it, fails its pending futures and queues it.
+     *
+     * @return whether a future was failed
+     */
+    private boolean failWaiter(K key, ItemHolder<K, V, Ctx, UserData> blocker, ObjectOpenHashSet<K> stuck,
+                               ArrayDeque<ItemHolder<K, V, Ctx, UserData>> queue) {
+        if (stuck.contains(key)) {
+            return false;
+        }
+        final ItemHolder<K, V, Ctx, UserData> waiter = this.getHolder(key);
+        if (waiter == null || !waiter.isOpen() || (waiter.getFlags() & ItemHolder.FLAG_BROKEN) != 0
+                || !this.waitsOn(waiter, blocker)) {
+            return false;
+        }
+        stuck.add(key);
+        queue.add(waiter);
+        return waiter.failPendingFuturesAbove(waiter.getStatus()) > 0;
+    }
+
     /** Whether {@code waiter}'s upgrade in flight needs {@code blocker} at a status it has not reached. */
-    private static <K, V, Ctx> boolean waitsOn(ItemHolder<K, V, Ctx, ?> waiter, ItemHolder<K, V, Ctx, ?> blocker) {
+    private boolean waitsOn(ItemHolder<K, V, Ctx, ?> waiter, ItemHolder<K, V, Ctx, ?> blocker) {
         final ItemStatus<K, V, Ctx> upgrading = waiter.peekUpgradingStatus();
         final KeyStatusPair<K, V, Ctx>[] dependencies = upgrading != null ? waiter.peekDependencies(upgrading) : null;
         if (dependencies == null) {
             return false;
         }
         for (KeyStatusPair<K, V, Ctx> dependency : dependencies) {
-            if (dependency.key().equals(blocker.getKey()) && blocker.getStatus().ordinal() < dependency.status().ordinal()) {
+            if (this.dependencyKey(waiter, dependency).equals(blocker.getKey())
+                    && blocker.getStatus().ordinal() < dependency.status().ordinal()) {
                 return true;
             }
         }
@@ -683,37 +833,25 @@ public abstract class StatusAdvancingScheduler<K, V, Ctx, UserData> {
     }
 
     private CancellationSignaller getDependencyFuture0(KeyStatusPair<K, V, Ctx>[] dependencies, ItemHolder<K, V, Ctx, UserData> holder, ItemStatus<K, V, Ctx> nextStatus) {
-        AtomicInteger satisfied = new AtomicInteger(0);
         final int size = dependencies.length;
         holder.setDependencies(nextStatus, dependencies);
         if (size == 0) {
             return CancellationSignaller.COMPLETED;
         }
 
-        AtomicBoolean finished = new AtomicBoolean(false);
+        // SuperChunk: the wait is one object the item counts down under its dependency lock, which
+        // also decides between the last dependency arriving and a cancel (it used to be a counter,
+        // a flag and one callback run per dependency).
+        final ItemHolder.DependencyWait wait = new ItemHolder.DependencyWait();
         final CancellationSignaller signaller = new CancellationSignaller(signaller1 -> {
-            if (satisfied.get() == 0);
-            if (finished.compareAndSet(false, true)) {
+            if (holder.endDependencyWait(wait)) {
                 releaseDependencies(holder, nextStatus);
                 signaller1.fireComplete(new CancellationException());
             }
         });
+        wait.onAllSatisfied = () -> holder.getCriticalSectionExecutor().execute(() -> signaller.fireComplete(null));
         try {
-            // One callback serves every dependency: it captures nothing per dependency, and each
-            // registration still runs it exactly once (callbacks are only listed and run).
-            final Runnable onSatisfied = () -> {
-                final int incrementAndGet = satisfied.incrementAndGet();
-                Assertions.assertTrue(incrementAndGet <= size, "Satisfied more than expected");
-                if (incrementAndGet == size) {
-                    if (finished.compareAndSet(false, true)) {
-                        holder.getCriticalSectionExecutor().execute(() -> signaller.fireComplete(null));
-                    }
-                }
-            };
-            for (KeyStatusPair<K, V, Ctx> dependency : dependencies) {
-                Assertions.assertTrue(!dependency.key().equals(holder.getKey()));
-                holder.addDependencyTicket(this, dependency.key(), dependency.status(), onSatisfied);
-            }
+            holder.addDependencyTickets(this, dependencies, wait);
         } catch (Throwable t) {
             signaller.fireComplete(t);
         }
@@ -827,9 +965,7 @@ public abstract class StatusAdvancingScheduler<K, V, Ctx, UserData> {
 
     private void releaseDependencies(ItemHolder<K, V, Ctx, UserData> holder, ItemStatus<K, V, Ctx> status) {
         final KeyStatusPair<K, V, Ctx>[] dependencies = holder.getDependencies(status);
-        for (KeyStatusPair<K, V, Ctx> dependency : dependencies) {
-            holder.removeDependencyTicket(this, dependency.key(), dependency.status());
-        }
+        holder.removeDependencyTickets(this, dependencies);
         holder.setDependencies(status, null);
     }
 

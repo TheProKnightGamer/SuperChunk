@@ -48,6 +48,16 @@ public interface ItemStatus<K, V, Ctx> {
     Completable downgradeFromThis(Ctx context, Cancellable cancellable);
 
     /**
+     * SuperChunk: whether {@link #preDowngradeFromThis} and {@link #downgradeFromThis} do nothing
+     * at all and need no context. The scheduler then takes an item down from this status in the
+     * tick itself, without making a context or a chain of stages for two calls that return at
+     * once. A chunk leaves memory through a dozen such statuses.
+     */
+    default boolean downgradeIsTrivial() {
+        return false;
+    }
+
+    /**
      * Get the dependencies of the given item at the given status.
      * <p>
      * The returned collection must not contain the given item itself.
