@@ -61,10 +61,23 @@ public class VanillaWorldGenerationDelegate extends NewChunkStatus {
             for (int z = target.z - radius; z <= target.z + radius; z++)
                 lockTargets.add(new LockTokenImpl(schedulingManager.getId(), ChunkPos.asLong(x, z), LockTokenImpl.Usage.WORLDGEN));
 
+        // SuperChunk: when the step ends on a worker, that worker runs the scheduler work it set
+        // off instead of queueing it for another one (ChunkSystemExecutors#beginDeferral).
         final ScheduledTask<T> task = new ScheduledTask<>(
                 target.toLong(),
                 action,
-                lockTargets.toArray(LockToken[]::new));
+                lockTargets.toArray(LockToken[]::new)) {
+            @Override
+            protected Object beginCompletion() {
+                return dev.superchunk.com.ishland.c2me.rewrites.chunksystem.common.structs.ChunkSystemExecutors.beginDeferral();
+            }
+
+            @Override
+            protected void endCompletion(Object completion) {
+                dev.superchunk.com.ishland.c2me.rewrites.chunksystem.common.structs.ChunkSystemExecutors.endDeferral(
+                        (dev.superchunk.com.ishland.c2me.rewrites.chunksystem.common.structs.ChunkSystemExecutors.Consolidation) completion);
+            }
+        };
         schedulingManager.enqueue(task);
         return task.getFuture();
     }
@@ -147,7 +160,8 @@ public class VanillaWorldGenerationDelegate extends NewChunkStatus {
             ItemHolder<ChunkPos, ChunkState, ChunkLoadingContext, ?> holder,
             KeyStatusPair<ChunkPos, ChunkState, ChunkLoadingContext>[] held) {
         final int[] index = this.toRemoveInGenDeps;
-        if (!REUSE_HELD_DEPENDENCIES || index == null || held.length != this.genDeps.length) {
+        if (!REUSE_HELD_DEPENDENCIES || index == null || held.length != this.genDeps.length || held[0].slot() >= 0) {
+            // with slots (held[0].slot() >= 0) this is the shared array for toRemove, nothing new
             return relativeToAbsoluteDependencies(holder, this.toRemove);
         }
         final int x = holder.getKey().x;
@@ -243,9 +257,14 @@ public class VanillaWorldGenerationDelegate extends NewChunkStatus {
     }
 
     @Override
+    public boolean downgradeIsTrivial() {
+        return true; // the two methods above
+    }
+
+    @Override
     public KeyStatusPair<ChunkPos, ChunkState, ChunkLoadingContext>[] getDependencies(ItemHolder<ChunkPos, ChunkState, ChunkLoadingContext, ?> holder) {
         final ChunkAccess chunk = holder.getItem().get().chunk();
-        if (chunk == null) return genDeps;
+        if (chunk == null) return DEPENDENCY_SLOTS ? relativeToAbsoluteDependencies(holder, genDeps) : genDeps;
         if (chunk.getPersistedStatus().isOrAfter(status)) {
             return relativeToAbsoluteDependencies(holder, loadDeps);
         } else {

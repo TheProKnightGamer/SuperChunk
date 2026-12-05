@@ -5,7 +5,7 @@ import it.unimi.dsi.fastutil.objects.ReferenceArrayList;
 
 import java.util.Objects;
 
-public abstract class AbstractPosAwarePrioritizedTask implements Task {
+public abstract class AbstractPosAwarePrioritizedTask extends dev.superchunk.com.ishland.flowsched.structs.DynamicPriorityQueue.Entry implements Task {
 
     protected final ReferenceArrayList<Runnable> postExec = new ReferenceArrayList<>(4);
     private final long pos;

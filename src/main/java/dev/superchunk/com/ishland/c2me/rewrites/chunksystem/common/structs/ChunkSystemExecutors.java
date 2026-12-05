@@ -20,6 +20,73 @@ public class ChunkSystemExecutors {
         public Queue<Runnable> current;
         /** A drained deque kept for this thread's next root; never shared with another thread. */
         private ArrayDeque<Runnable> spare;
+        /** SuperChunk: while a worker ends a generation step, what it queued for the background ({@link #beginDeferral}). */
+        private ArrayDeque<Runnable> deferred;
+    }
+
+    /**
+     * SuperChunk: kill switch for running the scheduler work a finished generation step causes on
+     * the worker that finished it ({@code -Dsuperchunk.scheduler.inlineRoots=false}).
+     */
+    private static final boolean INLINE_ROOTS =
+            !"false".equalsIgnoreCase(System.getProperty("superchunk.scheduler.inlineRoots", "true"));
+
+    /**
+     * SuperChunk: opens a scope on a worker thread that has just finished a task. Until
+     * {@link #endDeferral}, what this thread hands to the background executor is kept, and
+     * {@code endDeferral} runs it right there as one consolidated batch.
+     *
+     * <p>A generation step ends by setting the chunk's status, which queues the chunk's next tick
+     * and one for every chunk that waited on it. Each used to go to the shared queue as a task of
+     * its own: an entry in the queue's tables, a wake-up of a parked worker if there was one,
+     * and a second worker fetching it, to run a few microseconds of bookkeeping on data the
+     * first worker still had in its cache. The worker that finished the step is free at that
+     * point (its task is over and its locks are released), and scheduler work has the highest
+     * priority in that queue anyway, so it would be the next thing some worker ran.
+     *
+     * <p>Only for the end of a task: work queued in the middle of one must not wait for the task
+     * to end, since the task may be waiting for it.
+     *
+     * @return the scope to hand to {@link #endDeferral}, or null when none was opened (not a
+     * worker thread, or already collecting)
+     */
+    public static Consolidation beginDeferral() {
+        if (!INLINE_ROOTS || !(Thread.currentThread() instanceof dev.superchunk.com.ishland.flowsched.executor.WorkerThread)) {
+            return null;
+        }
+        final Consolidation state = CONSOLIDATION.get();
+        if (state.current != null || state.deferred != null) {
+            return null;
+        }
+        state.deferred = state.spare != null ? state.spare : new ArrayDeque<>();
+        state.spare = null;
+        return state;
+    }
+
+    /** SuperChunk: see {@link #beginDeferral}; {@code state} is what that returned (null does nothing). */
+    public static void endDeferral(Consolidation state) {
+        if (state == null) {
+            return;
+        }
+        final ArrayDeque<Runnable> runnables = state.deferred;
+        state.deferred = null;
+        if (!runnables.isEmpty()) {
+            if (dev.superchunk.diag.SchedStats.ENABLED) dev.superchunk.diag.SchedStats.count(dev.superchunk.diag.SchedStats.ROOT_INLINE);
+            state.current = runnables;
+            try {
+                while (!runnables.isEmpty()) {
+                    try {
+                        runnables.remove().run();
+                    } catch (Throwable t) {
+                        t.printStackTrace();
+                    }
+                }
+            } finally {
+                runnables.clear();
+                state.current = null;
+            }
+        }
+        state.spare = runnables;
     }
 
     public static final ThreadLocal<Consolidation> CONSOLIDATION = ThreadLocal.withInitial(Consolidation::new);
@@ -27,16 +94,21 @@ public class ChunkSystemExecutors {
     public static final Executor backingBackgroundExecutor = GlobalExecutors.prioritizedScheduler.executor(15);
     public static final Scheduler backgroundScheduler = Schedulers.from(backingBackgroundExecutor);
     public static final Executor consolidatingBackgroundExecutor = command -> {
-        Queue<Runnable> runnables = CONSOLIDATION.get().current;
+        final Consolidation state = CONSOLIDATION.get();
+        Queue<Runnable> runnables = state.current;
         if (runnables == null) { // first entry
-            consolidatingRoot(command);
-            return;
+            runnables = state.deferred;
+            if (runnables == null) {
+                consolidatingRoot(command);
+                return;
+            }
         }
         runnables.add(command);
     };
     public static final Scheduler consolidatingBackgroundScheduler = Schedulers.from(consolidatingBackgroundExecutor);
 
     private static void consolidatingRoot(Runnable initialCommand) {
+        if (dev.superchunk.diag.SchedStats.ENABLED) dev.superchunk.diag.SchedStats.count(dev.superchunk.diag.SchedStats.ROOT_QUEUED);
         backingBackgroundExecutor.execute(() -> {
             Consolidation state = CONSOLIDATION.get();
             if (state.current != null) {
