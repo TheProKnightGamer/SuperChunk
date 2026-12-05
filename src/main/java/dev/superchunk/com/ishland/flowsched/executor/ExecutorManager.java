@@ -16,6 +16,39 @@ public class ExecutorManager {
     private final ConcurrentMap<LockToken, FreeableTaskList> lockListeners = new ConcurrentHashMap<>();
     private final WorkerThread[] workerThreads;
     public final Semaphore waitObj = new Semaphore(0);
+    /**
+     * SuperChunk: with {@link DynamicPriorityQueue#LEAN} a permit of {@link #waitObj} no longer
+     * stands for one task. Workers take tasks for as long as there are any and only come here
+     * when they find none; this counts the ones that are about to park or parked. A producer
+     * reads it after adding its task and releases a permit only while fewer permits are out
+     * than workers are waiting. So while every worker is busy, adding a task writes nothing
+     * that all the others read; it used to be a semaphore release per task and an acquire per
+     * task, all on one word.
+     *
+     * <p>No task is left behind: a worker counts itself in before it looks at the queue one
+     * last time, and a producer adds its task before it reads the count, so one of the two
+     * sees the other. A worker that wakes takes tasks until there are none, so one permit per
+     * waiting worker is enough however many tasks arrived.
+     */
+    private final java.util.concurrent.atomic.AtomicInteger sleepers = new java.util.concurrent.atomic.AtomicInteger();
+    private final boolean lean = DynamicPriorityQueue.LEAN;
+
+    boolean lean() {
+        return this.lean;
+    }
+
+    /** SuperChunk: a worker found no task: park until one may have arrived (see {@link #sleepers}). */
+    void awaitWork() {
+        this.sleepers.incrementAndGet();
+        try {
+            if (this.globalWorkQueue.mayHaveElements()) {
+                return;
+            }
+            this.waitObj.acquireUninterruptibly();
+        } finally {
+            this.sleepers.decrementAndGet();
+        }
+    }
 
     /**
      * Creates a new executor manager.
@@ -174,6 +207,15 @@ public class ExecutorManager {
 
     private void schedule0(Task task) {
         this.globalWorkQueue.enqueue(task, task.priority());
+        if (this.lean) {
+            final int waiting = this.sleepers.get();
+            if (waiting > 0 && this.waitObj.availablePermits() < waiting) {
+                if (dev.superchunk.diag.SchedStats.ENABLED) dev.superchunk.diag.SchedStats.count(dev.superchunk.diag.SchedStats.WAKE);
+                this.waitObj.release(1);
+            }
+            return;
+        }
+        if (dev.superchunk.diag.SchedStats.ENABLED && this.waitObj.hasQueuedThreads()) dev.superchunk.diag.SchedStats.count(dev.superchunk.diag.SchedStats.WAKE);
         this.waitObj.release(1);
     }
 

@@ -1,6 +1,30 @@
 # NeoForge 1.21.1 → Forge 1.20.1 port notes
 
-## SUPERFLAT LAYER FILL (2026-12-02, latest) — same change as neo; `neo-1.21.1/analysis/superflat-2026-12-02.md` has the write-up
+## CHUNK SCHEDULER (2026-12-04, latest) — same change as neo; `neo-1.21.1/analysis/scheduler-2026-12-04.md` has the write-up
+
+- **Copied unchanged from neo** (these files were byte-identical in both trees before the change):
+  `flowsched/scheduler/{ItemHolder,StatusAdvancingScheduler,TicketSet,KeyStatusPair,ItemStatus,BusyRefCounter}`,
+  `flowsched/structs/DynamicPriorityQueue`, `flowsched/executor/{ExecutorManager,WorkerThread,SimpleTask}`,
+  `diag/SchedStats`, `c2me/base/common/scheduler/{ScheduledTask,AbstractPosAwarePrioritizedTask,SimplePrioritizedTask}`,
+  Starlight's `SimpleTask`, and `SchedulerRegressionTest`.
+- **Ported by hand** (`chunksystem/common`): `NewChunkStatus` (slots), `TheChunkSystem`, `statuses/VanillaWorldGenerationDelegate`,
+  `statuses/Deferred`, `structs/ChunkSystemExecutors`. Two things differ from neo:
+  - 1.20.1 has no `StaticCache2D`. What a generation step gets is the list of the 289 holders, so that list is what is kept
+    with the chunk for the steps that follow (`ItemHolder.getDependencyView`). Nothing changes the list:
+    `ChunkLoadingContext.chunks()` reads the holders' chunks afresh on every call.
+  - The status comes from `getStatus()`.
+- **Switches:** the six `-Dsuperchunk.scheduler.*` properties of the write-up.
+- **Test:** `schedulerRegressionTest` passes here too.
+- **Tested 2026-12-04** (Forge 47.3.0, GPU off, instance `~/mod_dev/sc-gpu-test/scratch/fg`):
+  - Chunky r1500 from a fresh world, clean stop: all 35,721 chunks saved full, the holders back to the spawn area
+    (2,209) afterwards, no scheduler error in the log.
+  - Block entities across flush saves every 2 s and across a reload (`betest.sh gen` and `reload`): 4,225 full chunks,
+    0 chunks whose saved block entities differ from their blocks, both times.
+  - Overworld r3072 (148,225 chunks), 8 GB heap, 13 workers, two alternating pairs on a busy box: 15.20 and 14.84 ms
+    CPU per chunk before, 13.18 and 13.38 after; garbage collection 2.28 and 2.37 ms against 1.47 and 1.47; scheduler
+    code 645 and 634 microseconds per chunk against 227 and 247; the whole run 2:33 and 2:29 against 2:19 and 2:21.
+
+## SUPERFLAT LAYER FILL (2026-12-02) — same change as neo; `neo-1.21.1/analysis/superflat-2026-12-02.md` has the write-up
 
 - **Files:** `worldgen/FlatFill`, `mixin/MixinFlatLevelSourceFill`, the same as neo's except for three things:
   - The section counters use `isAir()`, where NeoForge's `LevelChunkSection.setBlockState` uses `isEmpty()`.

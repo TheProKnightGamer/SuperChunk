@@ -101,46 +101,127 @@ public class TheChunkSystem extends StatusAdvancingScheduler<ChunkPos, ChunkStat
         // SuperChunk: the neighbours are this item's dependencies, which it holds by slot
         // (dependencySlot): no position object and table lookup per neighbour. A neighbour beyond
         // the slots or one not found there is looked up as before.
+        final boolean slots = DEPENDENCY_SLOTS && radius > 0 && radius <= DEPENDENCY_SLOT_RADIUS;
+        // The widest list (the chunks within 8) is the same for every generation step of a chunk
+        // as long as it keeps its tickets on them, so it is built for the first step and kept
+        // with the item (ItemHolder#getDependencyView) for the steps that follow. Nothing
+        // changes the list: ChunkLoadingContext#chunks() reads the holders' chunks afresh.
+        final boolean keep = slots && REUSE_NEIGHBOUR_TABLE && radius == DEPENDENCY_SLOT_RADIUS;
+        if (keep) {
+            @SuppressWarnings("unchecked")
+            final List<ItemHolder<ChunkPos, ChunkState, ChunkLoadingContext, NewChunkHolderVanillaInterface>> kept =
+                    (List<ItemHolder<ChunkPos, ChunkState, ChunkLoadingContext, NewChunkHolderVanillaInterface>>) holder.getDependencyView();
+            if (kept != null) {
+                return new ChunkLoadingContext(holder, this.tacs, this.schedulingManager, kept, radius, dependencies);
+            }
+        }
+        final int epoch = keep ? holder.dependencyEpoch() : 0;
+        // the wide list reads all its neighbours from one copy; a narrow one asks for its few
         final ItemHolder<ChunkPos, ChunkState, ChunkLoadingContext, ?>[] held =
-                DEPENDENCY_SLOTS && radius > 0 && radius <= DEPENDENCY_SLOT_RADIUS ? holder.dependencyHoldersBySlot() : null;
+                slots && radius > 2 ? holder.dependencyHoldersBySlot(DEPENDENCY_SLOT_COUNT) : null;
+        boolean lookedUp = false;
         for (int z = -radius; z <= radius; z++) {
             for (int x = -radius; x <= radius; x++) {
                 if (x == 0 && z == 0) {
                     chunkHolders.add(holder);
                     continue;
                 }
-                @SuppressWarnings("unchecked")
-                final ItemHolder<ChunkPos, ChunkState, ChunkLoadingContext, NewChunkHolderVanillaInterface> neighbour = held == null ? null
-                        : (ItemHolder<ChunkPos, ChunkState, ChunkLoadingContext, NewChunkHolderVanillaInterface>)
-                                held[(z + DEPENDENCY_SLOT_RADIUS) * DEPENDENCY_SLOT_SIDE + (x + DEPENDENCY_SLOT_RADIUS)];
-                chunkHolders.add(neighbour != null ? neighbour : this.getHolder(new ChunkPos(center.x + x, center.z + z)));
+                ItemHolder<ChunkPos, ChunkState, ChunkLoadingContext, NewChunkHolderVanillaInterface> neighbour = null;
+                if (slots) {
+                    final int slot = (z + DEPENDENCY_SLOT_RADIUS) * DEPENDENCY_SLOT_SIDE + (x + DEPENDENCY_SLOT_RADIUS);
+                    @SuppressWarnings("unchecked")
+                    final ItemHolder<ChunkPos, ChunkState, ChunkLoadingContext, NewChunkHolderVanillaInterface> bySlot =
+                            (ItemHolder<ChunkPos, ChunkState, ChunkLoadingContext, NewChunkHolderVanillaInterface>)
+                                    (held != null ? held[slot] : holder.dependencyHolder(slot));
+                    neighbour = bySlot;
+                }
+                if (neighbour == null) {
+                    lookedUp = true;
+                    neighbour = this.getHolder(new ChunkPos(center.x + x, center.z + z));
+                }
+                chunkHolders.add(neighbour);
             }
+        }
+        if (keep && held != null && !lookedUp) {
+            holder.setDependencyView(chunkHolders, epoch);
         }
 
         return new ChunkLoadingContext(holder, this.tacs, this.schedulingManager, chunkHolders, radius, dependencies);
     }
 
-    /** SuperChunk: kill switch for the dependency slots ({@code -Dsuperchunk.scheduler.dependencySlots=false}). */
-    private static final boolean DEPENDENCY_SLOTS =
-            !"false".equalsIgnoreCase(System.getProperty("superchunk.scheduler.dependencySlots", "true"));
-    /** Vanilla's widest dependency is structure starts within 8 chunks. */
-    private static final int DEPENDENCY_SLOT_RADIUS = 8;
-    private static final int DEPENDENCY_SLOT_SIDE = 2 * DEPENDENCY_SLOT_RADIUS + 1;
+    private static final boolean DEPENDENCY_SLOTS = NewChunkStatus.DEPENDENCY_SLOTS;
+    private static final int DEPENDENCY_SLOT_RADIUS = NewChunkStatus.DEPENDENCY_SLOT_RADIUS;
+    private static final int DEPENDENCY_SLOT_SIDE = NewChunkStatus.DEPENDENCY_SLOT_SIDE;
+    private static final int DEPENDENCY_SLOT_COUNT = NewChunkStatus.DEPENDENCY_SLOT_COUNT;
+    /** SuperChunk: kill switch for keeping the neighbour list ({@code -Dsuperchunk.scheduler.reuseNeighbourTable=false}). */
+    private static final boolean REUSE_NEIGHBOUR_TABLE =
+            !"false".equalsIgnoreCase(System.getProperty("superchunk.scheduler.reuseNeighbourTable", "true"));
 
     @Override
     protected int dependencySlot(ChunkPos item, ChunkPos dependency) {
-        if (!DEPENDENCY_SLOTS) {
-            return -1;
-        }
-        final int dx = dependency.x - item.x + DEPENDENCY_SLOT_RADIUS;
-        final int dz = dependency.z - item.z + DEPENDENCY_SLOT_RADIUS;
-        return dx >= 0 && dx < DEPENDENCY_SLOT_SIDE && dz >= 0 && dz < DEPENDENCY_SLOT_SIDE ? dz * DEPENDENCY_SLOT_SIDE + dx : -1;
+        return DEPENDENCY_SLOTS ? NewChunkStatus.dependencySlot(dependency.x - item.x, dependency.z - item.z) : -1;
     }
 
     @Override
     protected int dependencySlotCount() {
-        return DEPENDENCY_SLOT_SIDE * DEPENDENCY_SLOT_SIDE;
+        return DEPENDENCY_SLOT_COUNT;
     }
+
+    @Override
+    protected int oppositeDependencySlot(int slot) {
+        // the square is symmetric about its centre, so the way back is the mirrored slot
+        return DEPENDENCY_SLOT_COUNT - 1 - slot;
+    }
+
+    /**
+     * SuperChunk: the items by position, one per place in a 64 x 64 window that wraps around:
+     * {@link #recallHolder}. A generating chunk asks for its 288 neighbours once each, and nearly
+     * all of them are in here from the chunk before it, so the scheduler's hash table (a
+     * position object made, hashed and compared per lookup) is asked for a few per chunk
+     * instead. An entry is only a guess: it is checked by its position
+     * ({@link ItemHolder#keyTag}), and whoever uses it finds out under the item's monitor whether
+     * it has been removed. Elements are read and written through the handle, so an item is seen
+     * with its tag in place. Kill switch {@code -Dsuperchunk.scheduler.holderCache=false}.
+     */
+    private static final boolean HOLDER_CACHE =
+            !"false".equalsIgnoreCase(System.getProperty("superchunk.scheduler.holderCache", "true"));
+    private static final int HOLDER_CACHE_BITS = 6;
+    private static final int HOLDER_CACHE_MASK = (1 << HOLDER_CACHE_BITS) - 1;
+    private static final java.lang.invoke.VarHandle HOLDER_CACHE_ELEMENT =
+            java.lang.invoke.MethodHandles.arrayElementVarHandle(ItemHolder[].class);
+    private final ItemHolder<?, ?, ?, ?>[] holderCache = HOLDER_CACHE ? new ItemHolder[1 << (2 * HOLDER_CACHE_BITS)] : null;
+
+    private static int holderCacheIndex(int x, int z) {
+        return (x & HOLDER_CACHE_MASK) << HOLDER_CACHE_BITS | (z & HOLDER_CACHE_MASK);
+    }
+
+    @SuppressWarnings("unchecked")
+    @Override
+    protected ItemHolder<ChunkPos, ChunkState, ChunkLoadingContext, NewChunkHolderVanillaInterface> recallHolder(ChunkPos item, int slot) {
+        if (this.holderCache == null) {
+            return null;
+        }
+        final int x = item.x + slot % DEPENDENCY_SLOT_SIDE - DEPENDENCY_SLOT_RADIUS;
+        final int z = item.z + slot / DEPENDENCY_SLOT_SIDE - DEPENDENCY_SLOT_RADIUS;
+        final ItemHolder<?, ?, ?, ?> holder = (ItemHolder<?, ?, ?, ?>) HOLDER_CACHE_ELEMENT.getAcquire(this.holderCache, holderCacheIndex(x, z));
+        return holder != null && holder.keyTag() == ChunkPos.asLong(x, z)
+                ? (ItemHolder<ChunkPos, ChunkState, ChunkLoadingContext, NewChunkHolderVanillaInterface>) holder : null;
+    }
+
+    @Override
+    protected void rememberHolder(ItemHolder<ChunkPos, ChunkState, ChunkLoadingContext, NewChunkHolderVanillaInterface> holder) {
+        if (this.holderCache != null) {
+            final ChunkPos pos = holder.getKey();
+            HOLDER_CACHE_ELEMENT.setRelease(this.holderCache, holderCacheIndex(pos.x, pos.z), holder);
+        }
+    }
+
+    @Override
+    protected ChunkPos dependencyKey(ChunkPos item, int slot) {
+        return new ChunkPos(item.x + slot % DEPENDENCY_SLOT_SIDE - DEPENDENCY_SLOT_RADIUS,
+                item.z + slot / DEPENDENCY_SLOT_SIDE - DEPENDENCY_SLOT_RADIUS);
+    }
+
 
     @Override
     protected ExceptionHandlingAction handleTransactionException(ItemHolder<ChunkPos, ChunkState, ChunkLoadingContext, NewChunkHolderVanillaInterface> holder, ItemStatus<ChunkPos, ChunkState, ChunkLoadingContext> nextStatus, boolean isUpgrade, Throwable throwable) {
@@ -191,6 +272,7 @@ public class TheChunkSystem extends StatusAdvancingScheduler<ChunkPos, ChunkStat
     @Override
     protected void onItemCreation(ItemHolder<ChunkPos, ChunkState, ChunkLoadingContext, NewChunkHolderVanillaInterface> holder) {
         super.onItemCreation(holder);
+        holder.setKeyTag(holder.getKey().toLong());
         holder.getUserData().set(new NewChunkHolderVanillaInterface(this, holder, ((IThreadedAnvilChunkStorage) this.tacs).getWorld(), ((IThreadedAnvilChunkStorage) this.tacs).getLightingProvider(), this.tacs));
         holder.getItem().set(new ChunkState(null, null, null));
     }
@@ -198,6 +280,11 @@ public class TheChunkSystem extends StatusAdvancingScheduler<ChunkPos, ChunkStat
     @Override
     protected void onItemRemoval(ItemHolder<ChunkPos, ChunkState, ChunkLoadingContext, NewChunkHolderVanillaInterface> holder) {
         super.onItemRemoval(holder);
+        if (this.holderCache != null) {
+            // not kept alive by the cache; a later item at this place in the window overwrites anyway
+            final ChunkPos pos = holder.getKey();
+            HOLDER_CACHE_ELEMENT.compareAndSet(this.holderCache, holderCacheIndex(pos.x, pos.z), holder, null);
+        }
     }
 
     @Override

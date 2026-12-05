@@ -187,8 +187,73 @@ public abstract class NewChunkStatus implements ItemStatus<ChunkPos, ChunkState,
         return EMPTY_DEPENDENCIES;
     }
 
+    /**
+     * SuperChunk: kill switch for the dependency slots ({@code -Dsuperchunk.scheduler.dependencySlots=false}).
+     * On, a chunk's dependencies are named by their place in the 17 x 17 square around it
+     * ({@link #slotted}) and the scheduler keeps them in arrays; off, every dependency is a
+     * position object in the scheduler's hash tables, as upstream.
+     */
+    public static final boolean DEPENDENCY_SLOTS =
+            !"false".equalsIgnoreCase(System.getProperty("superchunk.scheduler.dependencySlots", "true"));
+    /** Vanilla's widest dependency is structure starts within 8 chunks. */
+    public static final int DEPENDENCY_SLOT_RADIUS = 8;
+    public static final int DEPENDENCY_SLOT_SIDE = 2 * DEPENDENCY_SLOT_RADIUS + 1;
+    public static final int DEPENDENCY_SLOT_COUNT = DEPENDENCY_SLOT_SIDE * DEPENDENCY_SLOT_SIDE;
+
+    /** The slot of the chunk at offset ({@code dx}, {@code dz}), or -1 when it is the chunk itself or beyond the square. */
+    public static int dependencySlot(int dx, int dz) {
+        final int x = dx + DEPENDENCY_SLOT_RADIUS;
+        final int z = dz + DEPENDENCY_SLOT_RADIUS;
+        return x >= 0 && x < DEPENDENCY_SLOT_SIDE && z >= 0 && z < DEPENDENCY_SLOT_SIDE && (dx | dz) != 0
+                ? z * DEPENDENCY_SLOT_SIDE + x : -1;
+    }
+
+    /** Relative dependency arrays and their slotted twins, in pairs; replaced as a whole when one is added. */
+    private static volatile Object[] slottedArrays = new Object[0];
+
+    /**
+     * SuperChunk: {@code relativeDependencies} (offsets from a chunk) with every pair carrying its
+     * slot, or null when some offset has none. The result is one array per relative array, shared
+     * by every chunk: the scheduler reads the slot and never the key, so nothing has to be made
+     * per chunk. The few relative arrays there are (one or two per status) are told apart by
+     * identity.
+     */
+    @SuppressWarnings("unchecked")
+    protected static KeyStatusPair<ChunkPos, ChunkState, ChunkLoadingContext>[] slotted(KeyStatusPair<ChunkPos, ChunkState, ChunkLoadingContext>[] relativeDependencies) {
+        Object[] known = slottedArrays;
+        for (int i = 0; i < known.length; i += 2) {
+            if (known[i] == relativeDependencies) {
+                return (KeyStatusPair<ChunkPos, ChunkState, ChunkLoadingContext>[]) known[i + 1];
+            }
+        }
+        KeyStatusPair<ChunkPos, ChunkState, ChunkLoadingContext>[] slotted = new KeyStatusPair[relativeDependencies.length];
+        for (int i = 0; i < slotted.length; i++) {
+            final KeyStatusPair<ChunkPos, ChunkState, ChunkLoadingContext> pair = relativeDependencies[i];
+            final int slot = dependencySlot(pair.key().x, pair.key().z);
+            if (slot < 0) {
+                slotted = null;
+                break;
+            }
+            slotted[i] = new KeyStatusPair<>(pair.key(), pair.status(), slot);
+        }
+        synchronized (NewChunkStatus.class) {
+            known = slottedArrays;
+            final Object[] grown = java.util.Arrays.copyOf(known, known.length + 2);
+            grown[known.length] = relativeDependencies;
+            grown[known.length + 1] = slotted;
+            slottedArrays = grown;
+        }
+        return slotted;
+    }
+
     protected static KeyStatusPair<ChunkPos, ChunkState, ChunkLoadingContext>[] relativeToAbsoluteDependencies(ItemHolder<ChunkPos, ChunkState, ChunkLoadingContext, ?> holder, KeyStatusPair<ChunkPos, ChunkState, ChunkLoadingContext>[] relativeDependencies) {
         if (relativeDependencies.length == 0) return EMPTY_DEPENDENCIES;
+        if (DEPENDENCY_SLOTS) {
+            final KeyStatusPair<ChunkPos, ChunkState, ChunkLoadingContext>[] slotted = slotted(relativeDependencies);
+            if (slotted != null) {
+                return slotted;
+            }
+        }
         final KeyStatusPair<ChunkPos, ChunkState, ChunkLoadingContext>[] dependencies = new KeyStatusPair[relativeDependencies.length];
         for (int i = 0; i < relativeDependencies.length; i++) {
             final KeyStatusPair<ChunkPos, ChunkState, ChunkLoadingContext> pair = relativeDependencies[i];

@@ -33,6 +33,11 @@ public class Deferred extends NewChunkStatus {
     }
 
     @Override
+    public boolean downgradeIsTrivial() {
+        return true; // the two methods above
+    }
+
+    @Override
     public String toString() {
         return "deferred";
     }
