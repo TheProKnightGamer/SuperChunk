@@ -11,6 +11,13 @@ Forge 47.x for Minecraft 1.20.1, Java 17. Put `superchunk-<version>-shell.jar` i
 carries the mod and LWJGL's OpenCL binding; nothing else is needed. GPU offload is optional and
 off unless `gpu.enabled=true` is set in `config/superchunk.properties`.
 
+## Not compatible
+
+The game stops at startup and names the mod when one of these is installed next to SuperChunk:
+Better Chunk Loading, Chunk Sending 3.0 or later, Lumenite, Starlight, and the standalone
+ScalableLux, C2ME and Noisium (those three are built in). The comments in
+`src/main/resources/META-INF/mods.toml` say why for each.
+
 ## Build
 
 ```

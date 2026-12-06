@@ -64,10 +64,13 @@ ${mod_description}
 # the empty range is written explicitly rather than left to that quirk.
 #
 # Bar for adding an entry: a REPRODUCED failure with a known mechanism, written up in
-# compatibility.txt. Do not list mods on suspicion — an entry here bricks the launch for anyone
-# who has that mod, so a false positive is worse than the bug. Where the conflict is ours to
-# yield instead, stand our own feature down (see compat/StructureLayoutOptimizerCompat,
-# compat/ByePregenCompat, the Radium/Canary stand-down) rather than blocking the other mod.
+# compatibility.txt (neo) or PORT-NOTES.md (here). Do not list mods on suspicion — an entry here
+# bricks the launch for anyone who has that mod, so a false positive is worse than the bug. Where
+# the conflict is ours to yield instead, stand our own feature down (see
+# compat/StructureLayoutOptimizerCompat, compat/ByePregenCompat, the Radium/Canary stand-down)
+# rather than blocking the other mod. The exception since 2026-12-05 (GitHub #39): another mod that
+# does a job of the chunk pipeline SuperChunk already does (sending, saving, loading, lighting) is
+# declared here once it is shown to clash, instead of being worked around in our code.
 #
 # Better Chunk Loading calls ChunkHolder.addSaveDependency from a whenComplete hook on the chunk
 # future. C2ME's chunk-system rewrite deliberately nulls vanilla's ChunkHolder futures (saveSync
@@ -127,6 +130,36 @@ ${mod_description}
 # starlight.light_version=9, so the empty light is trusted on load.
 [[dependencies.superchunk]]
     modId = "starlight"
+    mandatory = false
+    versionRange = "(,0.0.0)"
+    ordering = "NONE"
+    side = "BOTH"
+
+# Chunk Sending 3.0 and later (GitHub #39, 2026-12-04). It hooks ChunkMap.playerLoadedChunk, holds
+# each chunk back and calls that method again from ServerPlayer.tick. This port leaves out
+# vanilla's second send of a chunk (when it starts ticking) with a hook at the head of the same
+# method that lets through only calls made from updateChunkTracking or from our own
+# send-on-accessible path, so every one of Chunk Sending's deferred calls is cancelled and no
+# chunk packet reaches the client: sky and fog, no terrain, nothing in the log, with the GPU on or
+# off. Reproduced with 3.3 (a bot holds 0 chunks at every step, 4,570 of 4,570 calls cancelled;
+# single player shows sky only); 4.1's source has the same hook. 2.x hooks
+# ServerPlayer.trackChunk further down and is let through by the range. Its versions read
+# "1.20.1-4.1": 1.20.1-2.8 orders below 1.20.1-3, and 1.20.1-3.3 and 1.20.1-4.1 above it.
+[[dependencies.superchunk]]
+    modId = "chunksending"
+    mandatory = false
+    versionRange = "(,1.20.1-3)"
+    ordering = "NONE"
+    side = "BOTH"
+
+# Lumenite is a light engine for Forge 1.20.1, as the bundled Starlight is. Reproduced on this
+# port (Lumenite 0.9, 2026-11-30 and again 2026-12-05): the server dies while the world loads,
+# "NullPointerException: Cannot invoke ...LightEngineAccessor [its storage accessor] because
+# this.blockEngine is null": with Starlight in place the vanilla block light engine Lumenite
+# reaches into is never created. Lumenite's own conflict list does not name SuperChunk. (No
+# dollar sign in this comment: the file is expanded as a Groovy template at build time.)
+[[dependencies.superchunk]]
+    modId = "lumenite"
     mandatory = false
     versionRange = "(,0.0.0)"
     ordering = "NONE"

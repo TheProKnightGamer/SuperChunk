@@ -1,6 +1,62 @@
 # NeoForge 1.21.1 → Forge 1.20.1 port notes
 
-## GPU: THE KERNEL SIZE LIMIT GOES BY FREE MEMORY (2026-12-05, latest) — same change as neo
+## "CHUNK SENDING" AND LUMENITE ARE DECLARED INCOMPATIBLE (GitHub #39, 2026-12-05, latest) — Forge list; neo has its own
+
+- **Report (#39):** a 409-mod Forge 47.4.23 pack with SuperChunk 0.6.1: the world shows sky and fog and no terrain,
+  with the GPU on or off, and nothing about it in the log. The server side generated chunks normally.
+- **Cause:** `notickvd/mixin/MixinThreadedAnvilChunkStorage` leaves out vanilla's second send of a chunk (when it
+  starts ticking) with a cancellable hook at the head of `ChunkMap.playerLoadedChunk` that lets through only calls made
+  from `updateChunkTracking` or from our own send-on-accessible path. Chunk Sending 3.x and later (the pack has 4.1)
+  hooks the same method, holds the chunk back, and calls `playerLoadedChunk` again from `ServerPlayer.tick`. Our hook
+  cancels every one of those calls, so no chunk packet is ever sent. Chunk Sending 2.x hooks
+  `ServerPlayer.trackChunk` instead, further down, and is not affected.
+- **Decision (the owner's, 2026-12-05): no compatibility fix.** Chunk Sending does a job SuperChunk already does, so
+  making the two work together gains nothing for the mod or for the client. A mod of that kind that is shown to clash
+  is declared incompatible instead: the loader stops at startup and names it. A fix had been built and tested on
+  2026-12-04 (the gate replaced by a `@WrapWithCondition` on the one vanilla re-send call site, plus a regression
+  test); it was not committed. NeoForge was never affected (1.21.1 has `onChunkReadyToSend` to wrap).
+- **Declared in `mods.toml`** (optional dependencies with a range the installed version cannot meet, as for Better
+  Chunk Loading and Starlight):
+  - `chunksending`, range `(,1.20.1-3)`: 3.0 and later are refused, 2.x is let through. Its versions read
+    `1.20.1-4.1`; Maven ordering puts `1.20.1-2.8` below `1.20.1-3`, and `1.20.1-3.3` and `1.20.1-4.1` above it.
+  - `lumenite`, every version: a second light engine next to the bundled Starlight. The server dies while the world
+    loads (`NullPointerException ... LightEngineAccessor.lumenite$storage() because "this.blockEngine" is null`).
+- **With the new entries** (2026-12-05, Forge 47.3.0, dedicated server):
+  - Chunk Sending 3.3 installed: the loader stops before the game starts, "Mod superchunk only supports chunksending
+    below 1.20.1-3. Currently, chunksending is 1.20.1-3.3".
+  - Lumenite 0.9 installed: "Mod superchunk only supports lumenite below 0.0.0. Currently, lumenite is 0.9".
+  - Chunk Sending 2.8 installed, and SuperChunk alone: the server starts, and 256 force-loaded chunks are all on disk
+    after `save-all` without flush and a hard kill.
+- **Tested 2026-12-04 and 2026-12-05** (Forge 47.3.0; Chunk Sending 1.20.1-3.3 and 2.8 with Cupboard 4.0: the 4.1 jar
+  could not be fetched here, and its source (`someaddons/chunksending`, branch `1.20.1`) has the same hook as 3.3):
+  - Chunk Sending 3.3 without SuperChunk: a bot at view distance 12 holds 609 chunks through join, teleports, a
+    view-distance change, the Nether, a death and a second player.
+  - SuperChunk + Chunk Sending 3.3: 0 chunks at every step; 4,570 `playerLoadedChunk` calls, all cancelled. In single
+    player (a real Forge 47.1.99 client, software GL): sky only and "Waiting for chunk…", 0 chunks in the client's
+    cache, the same with the GPU on and off, while the save holds 529 full chunks with terrain.
+  - SuperChunk + Chunk Sending 2.8: 609 at every step, block changes reach exactly the players in range, and none of
+    5,057 `playerLoadedChunk` calls is cancelled.
+- **Tested for the list and not declared (it works):** Smooth Chunk Save 1.20.1-4.1 (`smoothchunk`, with Cupboard
+  4.0; in the reporter's pack too). It cancels every chunk save that is not a flush and saves chunks on its own
+  schedule from `ChunkMap.processUnloads`. 256 force-loaded chunks, its save delay set to 10 s (default 300 s),
+  nothing asked for, the server killed hard 160 s later: 256 of 256 on disk with SuperChunk, as without it, and its
+  own "saved chunks this tick" lines are there (64, against 130 without SuperChunk). One of its redirects (the
+  unload queue size in `processUnloads`) is skipped beside ours, which only switches off its unload throttle.
+  SuperChunk alone saves all 256 on its own in the same time. Not run: Fast Async World Save (it hooks
+  `DimensionDataStorage` and `LevelStorageSource`, not chunk code).
+- **The GPU plays no part (checked 2026-12-05).** The report says it began when GPU mode was turned on, and adds that it
+  also happens with it off. Both hold: the released 0.6.1 jar holds 625 chunks at every step with the GPU off and with
+  it on, and 0 with Chunk Sending added, either way. The reporter's log: the card (AMD RX 400/500 class, OpenCL 2.0
+  AMD-APP) is selected and passes the self-test; all 88 "DF kernel build failed" lines come from our own size limit
+  (Tectonic programs that would inline to 1,948 and 5,862 MB; see the entry below), none from the driver.
+- **Seen in the same log, left alone:** the pack registers three fused groups (5, 8 and 8 density functions) and the
+  batcher went to one the player's chunks do not use (`cross-dimension skipped=1054`, 165 chunks batched). Those chunks
+  take the per-chunk path: right results (every eager dispatch consumed, none discarded), only slower. The batcher goes
+  to the group with the most roots, and to the first one on a tie.
+- **For releases before the declaration:** remove Chunk Sending, or set `ensureChunkCorrectness = true` under
+  `[noTickViewDistance]` in `config/c2me.toml` (609 chunks held, at the cost of a few hundred chunks sent twice).
+
+## GPU: THE KERNEL SIZE LIMIT GOES BY FREE MEMORY (2026-12-05) — same change as neo
 
 - **Before:** an OpenCL program whose kernels inline to more than 500 MB was never compiled
   (`-Dsuperchunk.gpu.maxInlinedKernelMB`, default 500), whatever the machine. In the log of GitHub #39 that was 88
