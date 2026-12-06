@@ -147,6 +147,10 @@ side = "BOTH"
 # who has that mod, so a false positive is worse than the bug. Where the conflict is ours to
 # yield instead, stand our own feature down (see compat/StructureLayoutOptimizerCompat,
 # compat/ByePregenCompat, the bundled-Lithium stand-down) rather than blocking the other mod.
+# The exception since 2026-12-05 (GitHub #39): another mod that does a job of the chunk pipeline
+# SuperChunk already does (the chunk system, sending, saving, loading, lighting) is declared here
+# once it is shown to clash, or declares the bundled mods incompatible itself, instead of being
+# worked around in our code.
 # ---------------------------------------------------------------------------------------------
 
 # Better Chunk Loading calls ChunkHolder.addSaveDependency from a whenComplete hook on the chunk
@@ -196,6 +200,22 @@ modId = "noisium"
 type = "incompatible"
 versionRange = "*"
 reason = "Noisium is already built into SuperChunk; remove the separate Noisium jar."
+ordering = "NONE"
+side = "BOTH"
+
+# Moonrise replaces the chunk system and the light engine (it contains Starlight): the two things
+# SuperChunk replaces with its C2ME chunk system and ScalableLux. Moonrise's own neoforge.mods.toml
+# declares "c2me" and "starlight" incompatible for that reason, and that check cannot see the copies
+# in here (they load under SuperChunk's mod id). Listed on Moonrise's own declaration: both mods
+# rewrite ChunkMap, ChunkHolder and ServerChunkCache, and only one rewrite can apply. Not run here
+# (no Moonrise jar could be had on the test machine); the entry itself is checked with a stand-in
+# mod of that id. No apostrophe in a reason: FML reads it as a message format, and one apostrophe
+# ("the game's ...") makes it "Illegal format found" and the reason is dropped from the error.
+[[dependencies.superchunk]]
+modId = "moonrise"
+type = "incompatible"
+versionRange = "*"
+reason = "Moonrise and SuperChunk both replace the chunk system and the light engine; use one of the two."
 ordering = "NONE"
 side = "BOTH"
 

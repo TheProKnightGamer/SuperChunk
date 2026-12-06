@@ -23,7 +23,7 @@ SUMMARY
     PASS after a SuperChunk fix ....... 1  (Radium — see FIXED)
     Unfixable incompatibilities ....... 0  (in the top-50 sweep; see INCOMPATIBLE for those
                                           found later outside it)
-  Found later, outside this run ....... 14 (ModernFix, singleplayer only — FIXED;
+  Found later, outside this run ....... 15 (ModernFix, singleplayer only — FIXED;
                                           Collections Of Optimizations, Bye?Pregen! YA light,
                                           Villager Guard Gunners (GitHub #35) — FIXED;
                                           NTM: Decentralized server freezes (GitHub #36) — FIXED;
@@ -42,6 +42,7 @@ SUMMARY
                                           Skein parallel tick phases — FIXED;
                                           YUNG's Better Caves — CLEARED;
                                           Better Chunk Loading — INCOMPATIBLE, by design;
+                                          Moonrise — INCOMPATIBLE, declared (not run here);
                                           standalone ScalableLux / C2ME / Noisium — INCOMPATIBLE,
                                           by design: they are bundled)
   Worldgen datapacks ................. see DATAPACKS
@@ -1416,6 +1417,40 @@ INCOMPATIBLE  (unfixable)
     naming the mod to remove. Renaming our configs would NOT be a fix: the crash would become the
     same mixins applying twice. (VMP is also bundled; not declared, as no 1.21.1 jar was at hand to
     reproduce with.)
+
+  moonrise .............. Moonrise ................................ DECLARED (not run here)
+
+    Moonrise replaces the chunk system and the light engine (it contains Starlight). SuperChunk
+    replaces the same two, with its C2ME chunk system and ScalableLux. Moonrise's own
+    neoforge.mods.toml (branch mc/1.21.1) declares "c2me", "starlight" and "canary" incompatible;
+    that check does not see SuperChunk, whose copies load under the id "superchunk". Both mods
+    rewrite ChunkMap, ChunkHolder and ServerChunkCache, and only one rewrite can apply.
+
+    NOT RUN: no Moonrise jar could be had on the test machine (its GitHub releases carry no
+    files, and the download sites do not resolve there). Declared 2026-12-05 on Moonrise's own
+    declaration, when the owner asked for chunk mods that collide to be listed as incompatible
+    instead of worked around (GitHub #39). The entry was checked with a stand-in mod of that id
+    (no code, only the id): the server stops before the game starts with "Mod superchunk is
+    incompatible with moonrise any ... The reason is: Moonrise and SuperChunk both replace the
+    chunk system and the light engine; use one of the two." Without the stand-in it starts as
+    before. (A reason must not hold an apostrophe: FML reads it as a message format, logs
+    "Illegal format found" and drops the reason from the error.)
+
+  Tested for the same list on 2026-12-05 and NOT declared (they work here):
+    chunksending 1.21-2.9 (Chunk Sending): a bot at view distance 12 holds 609 chunks through
+      join, teleports, the Nether, a death and a second player, as without it (2026-12-04). On
+      Forge 1.20.1 its 3.x and 4.x releases hook another method and no chunk reaches the client;
+      the Forge build declares those (GitHub #39). The 4.1 release for 1.21.1 could not be had
+      here and was not run; by its source it hooks PlayerChunkSender and adds a packet cache.
+    smoothchunk 1.21-4.1 (Smooth Chunk Save, with Cupboard 3.8): it cancels every chunk save that
+      is not a flush and saves chunks on its own schedule from ChunkMap.processUnloads. Next to
+      SuperChunk that schedule never runs (none of its "saved chunks this tick" lines, against 63
+      without SuperChunk; one of its redirects is skipped beside ours), and the chunks are saved
+      all the same: 256 force-loaded chunks, nothing asked for, the server killed hard 160 s
+      later, 256 of 256 on disk — as with SuperChunk alone and as with Smooth Chunk Save alone.
+      It does nothing here, and nothing is lost.
+    For reference, SuperChunk alone: 256 of 256 on disk after "save-all" without flush and a hard
+      kill 40 s later.
 
   cbcmodernwarfare ...... CBC Neo Warfare 0.0.6v ................ NOT SUPPORTED, by choice
 
