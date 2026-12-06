@@ -1,6 +1,64 @@
 # NeoForge 1.21.1 → Forge 1.20.1 port notes
 
-## CHUNK SCHEDULER (2026-12-04, latest) — same change as neo; `neo-1.21.1/analysis/scheduler-2026-12-04.md` has the write-up
+## GPU: THE KERNEL SIZE LIMIT GOES BY FREE MEMORY (2026-12-05, latest) — same change as neo
+
+- **Before:** an OpenCL program whose kernels inline to more than 500 MB was never compiled
+  (`-Dsuperchunk.gpu.maxInlinedKernelMB`, default 500), whatever the machine. In the log of GitHub #39 that was 88
+  refusals in a Tectonic pack.
+- **Now** (`CLProgramCache`, new `CompileMemory`; the two files are the same in both trees but for the `FMLPaths`
+  import):
+  - Up to 500 MB: always built, as before.
+  - Above: built when the memory the driver's compiler is expected to need (12 bytes per inlined byte) is free. Free
+    means: what the system reports as available (`MemAvailable` on Linux; on Windows the smaller of available
+    physical memory and what the process can still commit), capped by what control-group limits leave (version 2
+    `memory.max` and `memory.high`, version 1; the process's group and every parent; page cache counts as free), less
+    the Java heap not in use yet, less 2 GB. When it cannot be told, the program is refused as before.
+  - One large build at a time, each judged on what is free when it starts. Refusals are forgotten at server stop, so
+    the next start looks again.
+  - The check also covers a program that comes from our disk cache: the driver's back end still runs on it.
+  - `-Dsuperchunk.gpu.maxInlinedKernelMB=<MB>` is a fixed limit as before, `0` none, `auto` or unset the above.
+  - With `-Dsuperchunk.gpu.dumpProgramsTo`, a refused program is written out too.
+- **Freed compiler memory goes back to the system.** glibc keeps what the compiler freed, and the next build does not
+  reuse it: two 1.1 GB programs built one after the other peaked at 9.9 GB against 6.0 GB for one, and a server
+  stayed 4 GB larger after one. After a large build, and after any build that took 5 s or more, the JVM's own
+  `System.trim_native_heap` runs (glibc only, JDK 17.0.9 and later; nothing happens elsewhere). Outside the game,
+  with `malloc_trim` after each build: 6.2 GB peak for both programs and 0.4 GB afterwards with both still loaded.
+- **Measured 2026-12-05** (RTX 3070, driver 595, cold builds with `tools/compilebench.c`, real programs of Terralith
+  2.5.4 and of a heavy terrain datapack; compiler memory is the peak less 0.3 GB for an idle context):
+
+  | inlined | compiler memory | bytes per inlined byte | build time |
+  |---|---|---|---|
+  | 52 MB | 0.35 GB | 6.6 | 7 s |
+  | 113 MB | 0.62 GB | 5.5 | 18 s |
+  | 173 MB | 1.45 GB | 8.4 | 36 s |
+  | 204 MB | 1.74 GB | 8.5 | 60 s |
+  | 345 MB | 2.36 GB | 6.8 | 65 s |
+  | 373 MB | 0.88 GB | 2.4 | 32 s |
+  | 1,119 MB | 5.75 GB | 5.1 | 235 s |
+
+  The inlined size is an upper bound (the compiler does not inline a large function at every call site: test programs
+  made by calling one 345 MB subtree 2, 4 and 6 times all built in 3.8 GB), so the factor of 12 is the worst measured
+  with 40% on top. By that rule Tectonic's 1.9 GB programs need 22 GB free and its 5.9 GB ones 66 GB.
+- **Tested 2026-12-05 on NeoForge** (the datapack: two programs of 1.1 GB, four of 13.3 GB; 4 GB heap):
+  - 24 GB limit on the process: both 1.1 GB programs built (the cold one in 3 min 46 s against "about 4 minutes"
+    announced), the trim after it gave back 3.7 GB (9.1 GB to 4.4 GB within 3 s), the four 13.3 GB programs refused
+    ("about 148 GB"). Before the trim was added, the second 1.1 GB program was refused for lack of memory.
+  - 10 GB limit: all six refused, 4.8 GB peak, as with the fixed limit.
+  - Noise-fill hashes of 625 chunks: the same with both 1.1 GB programs on the GPU and with them on the CPU.
+  - Second start from the saved program cache: up in 6 s, both programs loaded, 5.4 GB peak.
+  - It bought nothing in speed there: 7,921 chunks in 34 s against 35 s, GPU share of the fill 6.1% against 6.0%. The
+    datapack's main density is the 13.3 GB programs, which stay on the CPU.
+- **Tested 2026-12-05 on Forge** (47.3.0, Terralith 2.5.4, GPU on, default setting, the driver's own cache off, 7 GB
+  limit on the process, the bot at view distance 12 through every step): 609 chunks held throughout, nothing refused
+  (the largest program is 345 MB), eight trims of 0.3 to 0.8 GB each, 5.9 GB peak. The first Terralith GPU start of
+  the day, without the trim, was killed at that 7 GB limit (that one also compiled from source, which this one did
+  not: it started from our cached binaries).
+- **Test:** `kernelBuildGuardRegressionTest` (`KernelBuildGuardTest`, 47 cases: the estimate, the setting, the size
+  classes, the memory arithmetic, `/proc/meminfo`, control groups from a tree of files). Ten faults put into the rule
+  one at a time were each caught.
+- **Not measured:** AMD and Intel drivers, Windows, Tectonic itself (no jar here).
+
+## CHUNK SCHEDULER (2026-12-04) — same change as neo; `neo-1.21.1/analysis/scheduler-2026-12-04.md` has the write-up
 
 - **Copied unchanged from neo** (these files were byte-identical in both trees before the change):
   `flowsched/scheduler/{ItemHolder,StatusAdvancingScheduler,TicketSet,KeyStatusPair,ItemStatus,BusyRefCounter}`,
