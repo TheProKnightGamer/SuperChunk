@@ -77,42 +77,119 @@ public final class CLProgramCache {
     private static final String DUMP_DIR = System.getProperty("superchunk.gpu.dumpProgramsTo", "").trim();
 
     /**
-     * Largest fully-inlined program the driver is asked to compile, in MB of source including the
-     * shared noise headers ({@link KernelInlineEstimate}); {@code <= 0} disables the check. Vanilla's
-     * largest programs measure 214 MB and build cold at a ~7 GB process peak; Tectonic's router
-     * programs measure 1.9-11.7 GB, and building one took the server past 20 GB (OOM-killed).
+     * A program whose kernels inline to at most this much is always built (MB of source including
+     * the shared noise headers, {@link KernelInlineEstimate}). Vanilla's largest programs measure
+     * 214 MB, Terralith's 345 MB; they build cold in 2 to 3 GB of compiler memory.
      */
-    private static final long MAX_INLINED_CHARS =
-            Long.getLong("superchunk.gpu.maxInlinedKernelMB", 500L) * 1_000_000L;
-    /** Sources already refused (by cache key), so each is measured and reported once. */
+    private static final long ALWAYS_BUILT_CHARS = 500L * 1_000_000L;
+    /**
+     * {@code -Dsuperchunk.gpu.maxInlinedKernelMB}: unset or {@code auto} (-1 here) builds a larger
+     * program when the memory the driver's compiler is expected to need is free
+     * ({@link CompileMemory}); a number is a fixed limit, as it was before 2026-12-05; {@code 0} or
+     * less is no limit. Tectonic's router programs measure 1.9-11.7 GB: building one took a server
+     * past 20 GB until the OOM killer stopped it, which is what the limit is for.
+     */
+    private static final long FIXED_LIMIT_CHARS = parseLimit(System.getProperty("superchunk.gpu.maxInlinedKernelMB"));
+    /**
+     * A build that took this long has left enough freed compiler memory behind to be worth handing
+     * back ({@link CompileMemory#returnFreedMemory()}); large builds always do.
+     */
+    private static final long TRIM_AFTER_NANOS = 5_000_000_000L;
+    /** Sources already refused (by cache key), so each is measured and reported once per server start. */
     private static final java.util.Set<String> REFUSED = ConcurrentHashMap.newKeySet();
+    /**
+     * One large build at a time: each is checked against the memory that is free when it starts,
+     * and two at once would both be promised the same memory.
+     */
+    private static final Object LARGE_BUILD_LOCK = new Object();
 
     private CLProgramCache() {
     }
 
-    /** Whether a cold build of {@code source} is refused because its kernels inline too large. */
-    private static boolean tooLargeToBuild(String key, String source) {
-        if (MAX_INLINED_CHARS <= 0) {
-            return false;
+    /** -1 for "by memory", 0 for no limit, else the fixed limit in characters. */
+    static long parseLimit(String property) {
+        if (property == null || property.isBlank() || property.trim().equalsIgnoreCase("auto")) {
+            return -1L;
         }
-        if (REFUSED.contains(key)) {
-            return true;
+        try {
+            long mb = Long.parseLong(property.trim());
+            return mb <= 0L ? 0L : mb * 1_000_000L;
+        } catch (NumberFormatException e) {
+            LOGGER.warn("[SuperChunk-GPU] superchunk.gpu.maxInlinedKernelMB={} is not a number: the limit goes by "
+                    + "free memory.", property);
+            return -1L;
         }
-        long inlined = KernelInlineEstimate.maxInlinedChars(source);
-        if (inlined <= MAX_INLINED_CHARS) {
-            return false;
+    }
+
+    /**
+     * What to do with a program whose kernels inline to {@code inlinedChars}.
+     *
+     * @return 0 to build it as any other, 1 to build it as a large one (one at a time, after
+     *         {@link #memoryAllows}), 2 to leave it to the CPU
+     */
+    static int sizeClass(long inlinedChars, long fixedLimitChars) {
+        if (fixedLimitChars == 0L) {
+            return 0;
         }
+        if (fixedLimitChars > 0L) {
+            return inlinedChars <= fixedLimitChars ? 0 : 2;
+        }
+        return inlinedChars <= ALWAYS_BUILT_CHARS ? 0 : 1;
+    }
+
+    private static void refuse(String key, String message, Object... args) {
         boolean first = REFUSED.isEmpty();
         REFUSED.add(key);
-        String message = "[SuperChunk-GPU] Not compiling an OpenCL program that inlines to {} MB (limit {} MB, "
-                + "-Dsuperchunk.gpu.maxInlinedKernelMB): the driver's compiler can need tens of GB of memory "
-                + "for it. The density functions it holds run on the CPU instead (same output).";
+        String text = "[SuperChunk-GPU] Not compiling an OpenCL program that inlines to {} MB: " + message
+                + " The density functions it holds run on the CPU instead (same output).";
         if (first) {
-            LOGGER.warn(message, inlined / 1_000_000L, MAX_INLINED_CHARS / 1_000_000L);
+            LOGGER.warn(text, args);
         } else {
-            LOGGER.info(message, inlined / 1_000_000L, MAX_INLINED_CHARS / 1_000_000L);
+            LOGGER.info(text, args);
+        }
+    }
+
+    /**
+     * Whether a large program may go to the driver now: the memory its compiler is expected to
+     * need is free. Call it holding {@link #LARGE_BUILD_LOCK}. Says what it decided. {@code cached}:
+     * a binary of it is on disk, which changes the wording only (the driver's back end runs either way).
+     */
+    private static boolean memoryAllows(String key, long inlinedChars, boolean cached) {
+        long need = CompileMemory.compilerBytes(inlinedChars);
+        long available = CompileMemory.availableBytes();
+        long heap = CompileMemory.heapStillToFill();
+        long inlinedMb = inlinedChars / 1_000_000L;
+        if (!CompileMemory.fits(need, available, heap)) {
+            if (available < 0L) {
+                refuse(key, "it is over {} MB and how much memory is free cannot be told here "
+                                + "(-Dsuperchunk.gpu.maxInlinedKernelMB=<MB> sets a fixed limit, 0 none).",
+                        inlinedMb, ALWAYS_BUILT_CHARS / 1_000_000L);
+            } else {
+                refuse(key, "the driver's compiler is expected to need about {} GB for it, and {} GB are free for it "
+                                + "({} GB available, less {} GB of Java heap not in use yet and a {} GB reserve; "
+                                + "-Dsuperchunk.gpu.maxInlinedKernelMB=<MB> sets a fixed limit, 0 none).",
+                        inlinedMb, gb(need), gb(Math.max(0L, available - heap - CompileMemory.RESERVE_BYTES)),
+                        gb(available), gb(heap), gb(CompileMemory.RESERVE_BYTES));
+            }
+            return false;
+        }
+        String free = gb(available - heap - CompileMemory.RESERVE_BYTES);
+        if (cached) {
+            LOGGER.info("[SuperChunk-GPU] Loading the cached build of an OpenCL program that inlines to {} MB: up to "
+                    + "about {} GB for the driver if it has to assemble it again, {} GB free for it.",
+                    inlinedMb, gb(need), free);
+        } else {
+            LOGGER.info("[SuperChunk-GPU] Compiling an OpenCL program that inlines to {} MB: about {} GB for the "
+                            + "driver's compiler, {} GB free for it. Expect something like {} minute(s); it is built "
+                            + "once and cached.",
+                    inlinedMb, gb(need), free,
+                    Math.max(1L, Math.round(inlinedMb * CompileMemory.SECONDS_PER_INLINED_MB / 60.0)));
         }
         return true;
+    }
+
+    private static String gb(long bytes) {
+        return String.format(java.util.Locale.ROOT, "%.1f", bytes / (double) (1L << 30));
     }
 
     /**
@@ -153,39 +230,40 @@ public final class CLProgramCache {
                 return existing;
             }
 
-            CLProgram program = null;
-
-            // 2) on-disk binary cache.
-            byte[] cached = readDisk(key);
-            if (cached != null) {
-                program = CLProgram.buildFromBinary(cached, opt);
-                if (program != null) {
-                    diskHits.increment();
-                } else {
-                    LOGGER.debug("[SuperChunk-GPU] cached binary rejected (driver change?) - recompiling.");
-                }
+            // How much the driver's compiler gets to chew on, decided before either way of building:
+            // a cached binary still goes through the driver's back end (on NVIDIA the "binary" is
+            // PTX, and assembling it is most of a build).
+            if (REFUSED.contains(key)) {
+                return null; // CPU fallback, as for a failed build
+            }
+            final long inlined = FIXED_LIMIT_CHARS == 0L ? 0L : KernelInlineEstimate.maxInlinedChars(source);
+            final int sizeClass = sizeClass(inlined, FIXED_LIMIT_CHARS);
+            if (sizeClass == 2) {
+                refuse(key, "the limit is {} MB (-Dsuperchunk.gpu.maxInlinedKernelMB; the driver's compiler can "
+                        + "need tens of GB of memory for it).", inlined / 1_000_000L, FIXED_LIMIT_CHARS / 1_000_000L);
+                dump(key, source, opt); // a refused program can still be measured outside the game
+                return null;
             }
 
-            // 3) compile from source + persist binary.
+            final CLProgram program;
+            if (sizeClass == 1) {
+                synchronized (LARGE_BUILD_LOCK) {
+                    if (!memoryAllows(key, inlined, hasDisk(key))) {
+                        dump(key, source, opt);
+                        return null;
+                    }
+                    program = loadOrBuild(key, source, opt);
+                    returnCompilerMemory(); // before the next large build looks at what is free
+                }
+            } else {
+                final long start = System.nanoTime();
+                program = loadOrBuild(key, source, opt);
+                if (System.nanoTime() - start >= TRIM_AFTER_NANOS) {
+                    returnCompilerMemory();
+                }
+            }
             if (program == null) {
-                if (tooLargeToBuild(key, source)) {
-                    return null; // CPU fallback, as for a failed build
-                }
-                final long buildStart = System.nanoTime();
-                program = CLProgram.build(source, opt);
-                final long buildTime = System.nanoTime() - buildStart;
-                dump(key, source, opt);
-                if (program == null) {
-                    return null; // build failed -> CPU fallback
-                }
-                builds.increment();
-                buildNanos.add(buildTime);
-                LOGGER.info("[SuperChunk-GPU] compiled a {}-char program in {} ms", source.length(),
-                        buildTime / 1_000_000L);
-                byte[] bin = program.getBinary();
-                if (bin != null) {
-                    writeDisk(key, bin);
-                }
+                return null; // build failed -> CPU fallback
             }
 
             // The cache OWNS one reference (conceptually held by MEM) so a cached
@@ -220,6 +298,46 @@ public final class CLProgramCache {
         }
     }
 
+    /** See {@link CompileMemory#returnFreedMemory()}; says what came back when the JVM reports it. */
+    private static void returnCompilerMemory() {
+        String result = CompileMemory.returnFreedMemory();
+        if (result != null) {
+            LOGGER.info("[SuperChunk-GPU] memory the driver's compiler had freed went back to the system: {}", result);
+        }
+    }
+
+    /** The program from its cached binary, else compiled from source (and its binary cached); null on failure. */
+    private static CLProgram loadOrBuild(String key, String source, String opt) {
+        // 2) on-disk binary cache.
+        byte[] cached = readDisk(key);
+        if (cached != null) {
+            CLProgram program = CLProgram.buildFromBinary(cached, opt);
+            if (program != null) {
+                diskHits.increment();
+                return program;
+            }
+            LOGGER.debug("[SuperChunk-GPU] cached binary rejected (driver change?) - recompiling.");
+        }
+
+        // 3) compile from source + persist binary.
+        final long buildStart = System.nanoTime();
+        CLProgram program = CLProgram.build(source, opt);
+        final long buildTime = System.nanoTime() - buildStart;
+        dump(key, source, opt);
+        if (program == null) {
+            return null;
+        }
+        builds.increment();
+        buildNanos.add(buildTime);
+        LOGGER.info("[SuperChunk-GPU] compiled a {}-char program in {} ms", source.length(),
+                buildTime / 1_000_000L);
+        byte[] bin = program.getBinary();
+        if (bin != null) {
+            writeDisk(key, bin);
+        }
+        return program;
+    }
+
     /**
      * Releases the cache's own reference to every shared program, then drops the
      * maps. Called at backend shutdown. Refcounting makes this safe alongside owner
@@ -236,6 +354,7 @@ public final class CLProgramCache {
         java.util.List<CLProgram> doomed = new java.util.ArrayList<>(MEM.values());
         MEM.clear();
         LOCKS.clear();
+        REFUSED.clear(); // the next server start measures the free memory again
         for (CLProgram p : doomed) {
             try {
                 p.close();   // drop the cache's reference (frees iff it was the last)
@@ -397,6 +516,19 @@ public final class CLProgramCache {
             }
         } catch (Throwable t) {
             LOGGER.debug("[SuperChunk-GPU] program cache prune failed", t);
+        }
+    }
+
+    /** Whether a cached binary of that program is on disk. */
+    private static boolean hasDisk(String key) {
+        if (!diskEnabled) {
+            return false;
+        }
+        try {
+            Path d = dir();
+            return d != null && Files.isReadable(d.resolve(key + ".clbin"));
+        } catch (Throwable t) {
+            return false;
         }
     }
 
