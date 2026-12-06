@@ -131,7 +131,8 @@ Fixed since 0.6.1:
 - a server freeze with NTM: Decentralized
   ([#36](https://github.com/TheProKnightGamer/SuperChunk/issues/36)).
 
-Not compatible: **Better Chunk Loading**, which replaces the same chunk system SuperChunk does.
+Not compatible: **Better Chunk Loading** and **Moonrise**, which replace the same chunk system
+SuperChunk does. The game stops at startup and names the mod to remove.
 
 ## What's inside
 
