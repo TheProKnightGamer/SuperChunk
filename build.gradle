@@ -328,7 +328,8 @@ sourceSets.test.runtimeClasspath += sourceSets.main.compileClasspath
     oreRunsRegressionTest: 'dev.superchunk.worldgen.OreRunsTest',
     flatFillRegressionTest: 'dev.superchunk.worldgen.FlatFillTest',
     kernelBuildGuardRegressionTest: 'dev.superchunk.gpu.KernelBuildGuardTest',
-    overwriteStandDownRegressionTest: 'dev.superchunk.OverwriteStandDownTest'
+    overwriteStandDownRegressionTest: 'dev.superchunk.OverwriteStandDownTest',
+    tallWorldKeysRegressionTest: 'dev.superchunk.worldgen.TallWorldKeysTest'
 ].each { taskName, testMain ->
     def regression = tasks.register(taskName, JavaExec) {
         group = 'verification'

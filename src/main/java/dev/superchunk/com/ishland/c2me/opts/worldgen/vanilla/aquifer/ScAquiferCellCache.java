@@ -59,9 +59,11 @@ public final class ScAquiferCellCache {
 
     /**
      * Pack a grid cell {@code (l=gridX, m=gridY, n=gridZ)} and its flat-cache variant into a long
-     * with disjoint bit-fields and no boxing. gridX/gridZ get 26 bits each (|cell| &lt; 2^25 =>
-     * |block| &lt; ~536M, far beyond the ±30M world border), gridY 11 bits (±1024 cells => ±12288
-     * blocks, beyond any world height) and the variant the low bit.
+     * with disjoint bit-fields and no boxing. gridX/gridZ get 22 bits each (|cell| &lt; 2^21 =>
+     * |block| &lt; ~33.5M, beyond the ±30M world border), gridY 19 bits (±262144 cells => ±3.1M
+     * blocks) and the variant the low bit. Until 2026-12-06 gridY had 11 bits (±12288 blocks,
+     * beyond any height a datapack can give a world); a mod that raises the height past that
+     * made two cells 24576 blocks apart share a key, and one was handed the other's fluid status.
      *
      * <p>The variant: {@code computeFluid} reads erosion, depth and floodedness at the cell's exact
      * jittered (x, z), and a {@code flat_cache} inside them answers from the calling chunk's own
@@ -70,7 +72,7 @@ public final class ScAquiferCellCache {
      * the chunk asking; each is chunk-independent, and chunks share only the one they would compute.
      */
     public static long packCell(int l, int m, int n, boolean inFlatGrid) {
-        return ((l & 0x3FFFFFFL) << 38) | ((n & 0x3FFFFFFL) << 12) | ((m & 0x7FFL) << 1) | (inFlatGrid ? 1L : 0L);
+        return ((l & 0x3FFFFFL) << 42) | ((n & 0x3FFFFFL) << 20) | ((m & 0x7FFFFL) << 1) | (inFlatGrid ? 1L : 0L);
     }
 
     /** Hit/miss counters, reported at server stop ({@code -Dsuperchunk.worldgen.aquiferCellCache.metrics=true}). */

@@ -1,6 +1,33 @@
 # NeoForge 1.21.1 → Forge 1.20.1 port notes
 
-## "CHUNK SENDING" AND LUMENITE ARE DECLARED INCOMPATIBLE (GitHub #39, 2026-12-05, latest) — Forge list; neo has its own
+## FOUR FIXES FOR MODS THAT RAISE THE WORLD HEIGHT OR REWRITE DENSITY FUNCTIONS (GitHub #42, 2026-12-06, latest) — port
+
+Found on NeoForge 1.21.1 while making Better Cubic Chunks work (worlds of 16x16x16 cubes, 32,768 blocks tall; it has
+no Forge 1.20.1 build, so the mod itself and the light-engine stand-down that goes with it are neo only). None of the
+four is about that mod in particular, and the code is the same here:
+
+- **`MixinChunkAccessInlineHeights`:** the cached heights were set at the end of `ChunkAccess`'s constructor. A
+  constructor hook of another mod that sorts before ours and asks the chunk for its height read 0 (on neo: a
+  0-bit `Heightmap` storage, "The value 0 is not in the specified inclusive range of 1 to 32", no chunk could be
+  created). They are now set right after the constructor stores `levelHeightAccessor`; before that store vanilla
+  throws anyway. Forge delta: neo injects after the field store; Mixin 0.8.5 refuses every `@Inject` point but
+  RETURN inside a constructor ("Found @Inject targetting a constructor", the server did not start with neo's
+  annotation), and its `@At` has no `unsafe` option. Here the heights are set by a `@ModifyExpressionValue` on the
+  constructor's first `getSectionsCount()` call, the statement after the store.
+- **`CompiledDensityFunction.mapAll`:** threw "Unsupported transformation on Wrapping node" when a visitor put
+  something other than a cache marker in a marker's place. It now hands such a visitor the vanilla function this was
+  compiled from (the blending fallback), which is what the visitor would get without the compiler.
+- **`MixinAquiferSamplerImpl` + `worldgen/BlockPosRange`:** the aquifer clamps cell positions to the Y range
+  `BlockPos.asLong` can hold, written out as -2048..2047. A mod that raises the height has to repack `BlockPos`, so the
+  range is now read from the running game (pack and unpack with the game's own methods; `PACKED_Y_LENGTH` is a
+  compile-time constant and would read as 12). The warning for a world past the range is logged once, not per chunk.
+- **`ScAquiferCellCache.packCell`:** the cell's height had 11 bits (±12,288 blocks), so in a taller world two cells
+  24,576 blocks apart shared a key and one got the other's fluid status. Now 22 + 22 + 19 bits and the variant bit.
+- **Test:** `tallWorldKeysRegressionTest` (`TallWorldKeysTest`): the key is exact over the widened range, the packing
+  range is vanilla's without such a mod, and the heights are injected at the field store. It fails on the old key and
+  on the old injection point (checked on neo by putting each back).
+
+## "CHUNK SENDING" AND LUMENITE ARE DECLARED INCOMPATIBLE (GitHub #39, 2026-12-05) — Forge list; neo has its own
 
 - **Report (#39):** a 409-mod Forge 47.4.23 pack with SuperChunk 0.6.1: the world shows sky and fog and no terrain,
   with the GPU on or off, and nothing about it in the log. The server side generated chunks normally.
