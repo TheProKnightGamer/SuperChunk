@@ -76,6 +76,10 @@ public class MixinNoiseConfig implements IRouterCompile {
         // SuperChunk: the level sampler's depth as gradient + per-column offset, from its vanilla form.
         final dev.superchunk.worldgen.ClimateColumns.DepthSplit superchunk$depthSplit =
                 dev.superchunk.worldgen.ClimateColumns.splitDepth(this.sampler.depth());
+        // SuperChunk: the level sampler's depth hoisted into a per-column plan, from its vanilla form.
+        // Off by default (-Dsuperchunk.worldgen.climateColumns.depthPlan); null then, and the split above still applies.
+        final dev.superchunk.worldgen.DepthHoistedPlan superchunk$depthPlan =
+                dev.superchunk.worldgen.ClimateColumns.compileDepthPlan(this.sampler.depth());
         final NoiseRouter superchunk$vanillaRouter = this.router;
         Reference2ReferenceMap<DensityFunction, DensityFunction> tempCache = new Reference2ReferenceOpenHashMap<>();
         // SuperChunk GPU (kernel merge): batch THIS router's DF kernels so they emit into ONE
@@ -125,6 +129,7 @@ public class MixinNoiseConfig implements IRouterCompile {
         // The level's own sampler: the same functions, compiled; reused per column wherever it is asked.
         ((dev.superchunk.worldgen.ClimateColumns.Tagged) (Object) this.sampler).superchunk$setLevelRouter(this.router);
         ((dev.superchunk.worldgen.ClimateColumns.Tagged) (Object) this.sampler).superchunk$setDepthSplit(superchunk$depthSplit);
+        ((dev.superchunk.worldgen.ClimateColumns.Tagged) (Object) this.sampler).superchunk$setDepthPlan(superchunk$depthPlan);
         stopwatch.stop();
         org.slf4j.LoggerFactory.getLogger("SuperChunk-DFC").info("Density function compilation finished in {}", stopwatch);
 

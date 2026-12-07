@@ -43,6 +43,12 @@ import java.util.concurrent.atomic.LongAdder;
  * {@code NoiseChunk.cachedClimateSampler}. Kill switch {@code -Dsuperchunk.worldgen.climateColumns=false};
  * verify mode ({@code -Dsuperchunk.worldgen.climateColumns.verify=true}) also computes every target the
  * vanilla way and counts differences.
+ *
+ * <p>A level sampler's depth can also be hoisted into a per-column {@link DepthHoistedPlan}
+ * (its 2D subtrees computed once per column, a small Y-only tree per quart-Y), behind
+ * {@code -Dsuperchunk.worldgen.climateColumns.depthPlan} (off by default; the
+ * {@link DepthSplit} stays the default for the linear shape). Verify mode counts plan
+ * evaluations and mismatches separately ({@link #reportVerify}).
  */
 public final class ClimateColumns {
 
@@ -51,6 +57,14 @@ public final class ClimateColumns {
     public static final boolean VERIFY = Boolean.getBoolean("superchunk.worldgen.climateColumns.verify");
     public static final boolean DEPTH_SPLIT =
             !"false".equalsIgnoreCase(System.getProperty("superchunk.worldgen.climateColumns.depthSplit", "true"));
+
+    /**
+     * Kill switch for the hoisted depth plan ({@code -Dsuperchunk.worldgen.climateColumns.depthPlan});
+     * OFF by default: the plan path is new and unvalidated in-game, and the {@link DepthSplit}
+     * (on by default) already covers the linear depth shape. Enable explicitly with {@code =true}.
+     */
+    public static final boolean DEPTH_PLAN =
+            Boolean.getBoolean("superchunk.worldgen.climateColumns.depthPlan");
 
     /** Mask bits, in {@code Climate.Sampler} order. */
     public static final int TEMPERATURE = 1, HUMIDITY = 2, CONTINENTALNESS = 4, EROSION = 8, DEPTH = 16, WEIRDNESS = 32;
@@ -68,6 +82,11 @@ public final class ClimateColumns {
         DepthSplit superchunk$depthSplit();
 
         void superchunk$setDepthSplit(DepthSplit split);
+
+        /** A level sampler's depth hoisted into a per-column plan ({@link DepthHoistedPlan}), or null. */
+        DepthHoistedPlan superchunk$depthPlan();
+
+        void superchunk$setDepthPlan(DepthHoistedPlan plan);
     }
 
     /**
@@ -93,8 +112,13 @@ public final class ClimateColumns {
     private static final ThreadLocal<Last> LAST = ThreadLocal.withInitial(Last::new);
     private static final AtomicBoolean LOGGED = new AtomicBoolean();
     private static final AtomicBoolean SPLIT_LOGGED = new AtomicBoolean();
+    private static final AtomicBoolean PLAN_LOGGED = new AtomicBoolean();
+    private static final AtomicBoolean PLAN_WARN_LOGGED = new AtomicBoolean();
     private static final LongAdder VERIFIED = new LongAdder();
     private static final LongAdder MISMATCHES = new LongAdder();
+    private static final LongAdder PLAN_EVALS = new LongAdder();
+    private static final LongAdder PLAN_VERIFIED = new LongAdder();
+    private static final LongAdder PLAN_MISMATCHES = new LongAdder();
     private static volatile byte hooks; // ForeignHooks state
 
     // DensityFunctions.EndIslandDensityFunction is not accessible; it reads (x / 8, z / 8) only.
@@ -151,6 +175,31 @@ public final class ClimateColumns {
             LOGGER.info("[climate-columns] level sampler: depth = y gradient + offset, the offset once per column");
         }
         return split;
+    }
+
+    /**
+     * Hoists a level sampler's vanilla (uncompiled) depth function into a per-column plan
+     * ({@link DepthHoistedPlan}), or null when the plan is off or the depth has a shape the
+     * plan does not cover — then the {@link DepthSplit} (or the plain compute) still applies.
+     * Never throws: any failure during compilation falls back the same way.
+     */
+    public static DepthHoistedPlan compileDepthPlan(DensityFunction depth) {
+        if (!ENABLED || !DEPTH_PLAN) {
+            return null;
+        }
+        DepthHoistedPlan plan;
+        try {
+            plan = DepthHoistedPlan.compile(depth);
+        } catch (Throwable t) {
+            if (PLAN_WARN_LOGGED.compareAndSet(false, true)) {
+                LOGGER.warn("[climate-columns] depth-plan compilation threw, falling back to the depth split", t);
+            }
+            return null;
+        }
+        if (plan != null && PLAN_LOGGED.compareAndSet(false, true)) {
+            LOGGER.info("[climate-columns] level sampler: depth hoisted into a plan ({} 2D slots)", plan.slots2d().length);
+        }
+        return plan;
     }
 
     /** Records the mask decided for {@code router} (DFC: the compiled router, decided from its vanilla form). */
@@ -270,7 +319,8 @@ public final class ClimateColumns {
      * the last columns this thread asked it about. That sampler answers the biome lookups for chunks
      * that have no biomes yet ({@code getUncachedNoiseBiome}): one per block in Distant Horizons'
      * surface step, down the same column. The masked functions are pure functions of x and z, depth
-     * reuses its offset the same way ({@link DepthSplit}), and the climate search still runs once per
+     * reuses its offset the same way ({@link DepthSplit}), or its hoisted plan
+     * ({@link DepthHoistedPlan}) when one was compiled, and the climate search still runs once per
      * lookup, so every target and biome is vanilla's.
      */
     public static Climate.TargetPoint sampleAnywhere(Climate.Sampler sampler, int mask, int x, int y, int z) {
@@ -292,9 +342,24 @@ public final class ClimateColumns {
         float continentalness = hit && (mask & CONTINENTALNESS) != 0 ? v[base + 2] : (float) sampler.continentalness().compute(ctx);
         float erosion = hit && (mask & EROSION) != 0 ? v[base + 3] : (float) sampler.erosion().compute(ctx);
         float depth;
+        boolean planDepth = false;
+        DepthHoistedPlan plan;
         DepthSplit split;
         if (hit && (mask & DEPTH) != 0) {
             depth = v[base + 4];
+        } else if ((mask & DEPTH) == 0 && (plan = ((Tagged) (Object) sampler).superchunk$depthPlan()) != null) {
+            // The hoisted plan generalizes the split (a linear depth compiles to gradient + one slot):
+            // its 2D slots were computed once for this column, and only the small Y-only tree runs per quart-Y.
+            if (!hit) {
+                DensityFunction[] slots = plan.slots2d();
+                int planBase = slot * DepthHoistedPlan.MAX_DEPTH_SLOTS;
+                for (int k = 0; k < slots.length; k++) {
+                    c.planSlots[planBase + k] = slots[k].compute(ctx);
+                }
+            }
+            depth = (float) plan.evaluate(QuartPos.toBlock(y), c.planSlots, slot * DepthHoistedPlan.MAX_DEPTH_SLOTS);
+            planDepth = true;
+            PLAN_EVALS.increment();
         } else if ((mask & DEPTH) == 0 && (split = ((Tagged) (Object) sampler).superchunk$depthSplit()) != null) {
             if (!hit) {
                 c.offsets[slot] = split.offset.compute(ctx);
@@ -316,13 +381,20 @@ public final class ClimateColumns {
         }
         Climate.TargetPoint target = Climate.target(temperature, humidity, continentalness, erosion, depth, weirdness);
         if (VERIFY) {
+            float vanillaDepth = (float) sampler.depth().compute(ctx);
             Climate.TargetPoint vanilla = Climate.target((float) sampler.temperature().compute(ctx),
                     (float) sampler.humidity().compute(ctx), (float) sampler.continentalness().compute(ctx),
-                    (float) sampler.erosion().compute(ctx), (float) sampler.depth().compute(ctx),
+                    (float) sampler.erosion().compute(ctx), vanillaDepth,
                     (float) sampler.weirdness().compute(ctx));
             VERIFIED.increment();
             if (!vanilla.equals(target)) {
                 MISMATCHES.increment();
+            }
+            if (planDepth) {
+                PLAN_VERIFIED.increment();
+                if (Float.compare(vanillaDepth, depth) != 0) {
+                    PLAN_MISMATCHES.increment();
+                }
             }
         }
         return target;
@@ -331,6 +403,15 @@ public final class ClimateColumns {
     public static void reportVerify() {
         long m = MISMATCHES.sum();
         LOGGER.info("[climate-columns] VERIFY: checked={} MISMATCHES={} -> {}", VERIFIED.sum(), m, m == 0 ? "PASS" : "FAIL");
+        // The plan line only means something when the plan actually ran: checked=0 is
+        // "not exercised", never a PASS (a silent fallback must not read as proven).
+        long pv = PLAN_VERIFIED.sum();
+        if (pv == 0) {
+            LOGGER.info("[climate-columns] VERIFY depth-plan: not exercised ({} plan evaluations)", PLAN_EVALS.sum());
+        } else {
+            long pm = PLAN_MISMATCHES.sum();
+            LOGGER.info("[climate-columns] VERIFY depth-plan: checked={} MISMATCHES={} -> {}", pv, pm, pm == 0 ? "PASS" : "FAIL");
+        }
     }
 
     private static String describe(int mask) {
@@ -359,6 +440,7 @@ public final class ClimateColumns {
         final boolean[] valid = new boolean[16];
         final float[] values = new float[16 * 6];
         final double[] offsets = new double[16]; // the depth split's offset ({@link DepthSplit}) per column
+        final double[] planSlots = new double[16 * DepthHoistedPlan.MAX_DEPTH_SLOTS]; // the depth plan's 2D slots per column
     }
 
     /** Whether a vanilla density function's value can depend on y (see the class comment). */
