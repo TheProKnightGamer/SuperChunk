@@ -441,7 +441,52 @@ public final class ClimateColumns {
                 splineCoordinates(f.spline(), coordinates);
                 return coordinates;
             }
+            // Tectonic (dev.worldgen.tectonic) density functions — slice 2 (PR2),
+            // ported from gpu-pregenerator's ClimateAstAnalyzer
+            // .evaluateTectonicYIndependence (MIT, by James-bb-ALT), with the
+            // asymmetry fixed: all four nodes are handled here, including
+            // ConfigNoise, which gpu-pregenerator's compileTectonicDepthExpr omits.
+            // ConfigNoise samples its noise at fixed y (yScale 0 in the port's
+            // model), so it is y-independent iff its shiftX/shiftZ are. Any other
+            // Tectonic node (or a reflective failure) returns null -> conservative
+            // y-dependent, exactly as before this slice.
+            //
+            // POR CONFIRMAR: the Tectonic method names (input/min/max/shiftX/shiftZ)
+            // are taken from gpu-pregenerator's reflective handling only; there is
+            // no Tectonic jar on this VM to confirm them against.
+            if (df.getClass().getName().startsWith("dev.worldgen.tectonic.worldgen.densityfunction.")) {
+                return tectonicChildren(df);
+            }
             return null;
+        }
+
+        /**
+         * Children of a Tectonic density function, by simple name, or null when the
+         * node type is unknown or a reflective read fails (conservative: y-dependent).
+         */
+        private static List<DensityFunction> tectonicChildren(DensityFunction df) {
+            try {
+                Class<?> cls = df.getClass();
+                switch (cls.getSimpleName()) {
+                    case "ConfigConstant":
+                        return List.of();
+                    case "ConfigClamp":
+                        return List.of(
+                                (DensityFunction) cls.getMethod("input").invoke(df),
+                                (DensityFunction) cls.getMethod("min").invoke(df),
+                                (DensityFunction) cls.getMethod("max").invoke(df));
+                    case "Invert":
+                        return List.of((DensityFunction) cls.getMethod("input").invoke(df));
+                    case "ConfigNoise":
+                        return List.of(
+                                (DensityFunction) cls.getMethod("shiftX").invoke(df),
+                                (DensityFunction) cls.getMethod("shiftZ").invoke(df));
+                    default:
+                        return null;
+                }
+            } catch (Throwable ignored) {
+                return null;
+            }
         }
 
         private static void splineCoordinates(CubicSpline<DensityFunctions.Spline.Point, DensityFunctions.Spline.Coordinate> spline,
