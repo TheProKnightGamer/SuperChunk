@@ -1,5 +1,6 @@
 package dev.superchunk;
 
+import dev.superchunk.compat.BetterCubicChunksCompat;
 import dev.superchunk.compat.ByePregenCompat;
 import org.objectweb.asm.tree.ClassNode;
 import org.slf4j.Logger;
@@ -26,7 +27,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * mod, where that mod's own check for the bundled one cannot see it because the copy here is
  * relocated ({@link ByePregenCompat#dropsMixin}: Bye Pregen's YA light, which Bye Pregen turns off
  * itself when ScalableLux is installed). MixinSquared cancels mixins the same way. It also leaves
- * out SuperChunk's own mixins that replace a method another mod hooks ({@link OverwriteStandDown}).
+ * out SuperChunk's own mixins that replace a method another mod hooks ({@link OverwriteStandDown}),
+ * and the whole bundled light engine while a mod that works inside vanilla's is installed
+ * ({@link BetterCubicChunksCompat#standsDown}).
  *
  * <p><b>After the whole class is transformed:</b> it records each probed class a second time. The
  * probe's {@code postApply} ({@link MixinTargetScan#record}) runs inside Mixin's applicator, before
@@ -132,6 +135,13 @@ final class SuperChunkMixinExtension implements IExtension {
         if (ByePregenCompat.INSTALLED) {
             try {
                 mixins.removeIf(info -> ByePregenCompat.dropsMixin(info.getClassName()));
+            } catch (Throwable t) {
+                logDropFailure(t);
+            }
+        }
+        if (BetterCubicChunksCompat.INSTALLED) {
+            try {
+                mixins.removeIf(info -> BetterCubicChunksCompat.standsDown(info.getClassName()));
             } catch (Throwable t) {
                 logDropFailure(t);
             }

@@ -129,7 +129,13 @@ Fixed since 0.6.1:
   Gunners ([#35](https://github.com/TheProKnightGamer/SuperChunk/issues/35)). Bye Pregen's own
   lighting option (YA light) stays off, since SuperChunk already bundles a lighting engine;
 - a server freeze with NTM: Decentralized
-  ([#36](https://github.com/TheProKnightGamer/SuperChunk/issues/36)).
+  ([#36](https://github.com/TheProKnightGamer/SuperChunk/issues/36));
+- worlds of Better Cubic Chunks' cubic types could not be created
+  ([#42](https://github.com/TheProKnightGamer/SuperChunk/issues/42)). While that mod is installed,
+  SuperChunk's bundled lighting engine stands down and the game's own lights every world, because
+  Better Cubic Chunks works inside the game's engine; chunks are lit again the first time they
+  load after the mod is added or removed. GPU mode also stays off with it: it generates a few
+  cubes at a time, which is slower on a GPU than on the CPU. Tested with Better Cubic Chunks 0.1.1.
 
 Not compatible: **Better Chunk Loading** and **Moonrise**, which replace the same chunk system
 SuperChunk does. The game stops at startup and names the mod to remove.

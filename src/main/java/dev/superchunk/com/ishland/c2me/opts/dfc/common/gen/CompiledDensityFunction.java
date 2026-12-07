@@ -73,7 +73,17 @@ public class CompiledDensityFunction extends SubCompiledDensityFunction {
                     iterator.set(newCacheLike);
                     modified = true;
                 } else {
-                    throw new UnsupportedOperationException("Unsupported transformation on Wrapping node");
+                    // SuperChunk: a visitor that is not one of the game's own put something else in
+                    // a cache marker's place (Better Cubic Chunks swaps the 2D caches for a
+                    // per-column memo, GitHub #42). The compiled code can only hold a marker
+                    // there, so hand the visitor the vanilla tree this was compiled from: the
+                    // result is what it would get without the compiler. Throwing here made every
+                    // such mod fall back or fail.
+                    DensityFunction vanilla = this.getFallback();
+                    if (vanilla == null) {
+                        throw new UnsupportedOperationException("Unsupported transformation on Wrapping node");
+                    }
+                    return vanilla.mapAll(visitor);
                 }
             }
         }
