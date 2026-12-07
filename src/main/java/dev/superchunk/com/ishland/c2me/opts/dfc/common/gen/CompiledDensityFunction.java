@@ -73,6 +73,10 @@ public class CompiledDensityFunction extends SubCompiledDensityFunction {
                     iterator.set(newCacheLike);
                     modified = true;
                 } else {
+                    DensityFunction fallbackFn = this.getFallback();
+                    if (fallbackFn != null) {
+                        return fallbackFn.mapAll(visitor);
+                    }
                     throw new UnsupportedOperationException("Unsupported transformation on Wrapping node");
                 }
             }
