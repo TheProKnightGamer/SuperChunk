@@ -134,6 +134,8 @@ public abstract class MixinAquiferSamplerImpl implements dev.superchunk.worldgen
     // Empirically bit-parity gated via full-chunk region byte-compare; -D-tunable for the
     // parity sweep. Default minY=Integer.MAX_VALUE => never fires unless explicitly enabled.
     @Unique
+    private static final java.util.concurrent.atomic.AtomicBoolean SC_PACK_RANGE_WARNED = new java.util.concurrent.atomic.AtomicBoolean();
+    @Unique
     private static final boolean SC_AIR_SKIP = Boolean.getBoolean("superchunk.worldgen.airSkip");
     @Unique
     private static final int SC_AIR_SKIP_MIN_Y = Integer.getInteger("superchunk.worldgen.airSkipMinY", Integer.MAX_VALUE);
@@ -754,8 +756,10 @@ public abstract class MixinAquiferSamplerImpl implements dev.superchunk.worldgen
 
         int sizeY = this.aquiferLocationCache.length / (this.gridSizeX * this.gridSizeZ);
 
-        // BlockPos.asLong packs Y into 12 signed bits (-2048..2047) — a fixed encoding
-        // limit, independent of world height. Whether any cell can overshoot it is derived
+        // BlockPos.asLong packs Y into 12 signed bits (-2048..2047) — an encoding limit
+        // independent of world height, unless a mod that raises the height widens it (Better
+        // Cubic Chunks does; BlockPosRange reads the live limit, and under it nothing below
+        // is clamped). Whether any cell can overshoot it is derived
         // here from the LIVE grid geometry: minGridY/sizeY follow the dimension's
         // min_y/height at aquifer construction, so datapack heights AND runtime height-mod
         // edits are detected automatically, for both the world top and its depth:
@@ -771,7 +775,7 @@ public abstract class MixinAquiferSamplerImpl implements dev.superchunk.worldgen
         // status as its row neighbors (above-surface default at the top, floor lava at
         // the bottom), so block output is unchanged either way. Normal-height worlds take
         // the no-clamp fast path with bit-identical packed values.
-        final int packYLo = -2048, packYHi = 2047;
+        final int packYLo = dev.superchunk.worldgen.BlockPosRange.MIN_Y, packYHi = dev.superchunk.worldgen.BlockPosRange.MAX_Y;
         final boolean clampY = this.minGridY * 12 < packYLo
                 || (this.minGridY + sizeY - 1) * 12 + 8 > packYHi;
         // If even the rows one cell INSIDE the padding overflow, vanilla-selectable cells
@@ -779,11 +783,14 @@ public abstract class MixinAquiferSamplerImpl implements dev.superchunk.worldgen
         // only a core height-limit mod). Vanilla itself wrap-corrupts there; we clamp
         // instead, but aquifer placement near the extremes is then non-vanilla — say so.
         if ((this.minGridY + 1) * 12 < packYLo || (this.minGridY + sizeY - 2) * 12 + 8 > packYHi) {
-            com.mojang.logging.LogUtils.getLogger().warn(
-                    "[SuperChunk] world Y range (aquifer grid rows {}..{}) exceeds BlockPos packing "
-                            + "(-2048..2047); placement jitter clamped — beyond-vanilla world limits, "
-                            + "aquifers at the Y extremes will differ from (wrap-corrupted) vanilla.",
-                    this.minGridY, this.minGridY + sizeY - 1);
+            // once: an aquifer is built for every chunk
+            if (SC_PACK_RANGE_WARNED.compareAndSet(false, true)) {
+                com.mojang.logging.LogUtils.getLogger().warn(
+                        "[SuperChunk] world Y range (aquifer grid rows {}..{}) exceeds BlockPos packing "
+                                + "({}..{}); placement jitter clamped — beyond-vanilla world limits, "
+                                + "aquifers at the Y extremes will differ from (wrap-corrupted) vanilla.",
+                        this.minGridY, this.minGridY + sizeY - 1, packYLo, packYHi);
+            }
         }
 
         final RandomSource random = RandomUtils.getRandom(this.positionalRandomFactory);

@@ -181,6 +181,11 @@ public final class GpuConfig {
             cfg.decideFp32 = parseBool(props.getProperty(K_DECIDE_FP32), cfg.decideFp32);
             cfg.decideFmaContract = parseBool(props.getProperty(K_DECIDE_FMA_CONTRACT), cfg.decideFmaContract);
             cfg.climateFp32 = parseBool(props.getProperty(K_CLIMATE_FP32), cfg.climateFp32);
+            // Better Cubic Chunks generates in windows of a column a few cubes high: far too small a
+            // batch for the device (see BetterCubicChunksCompat#keepsGpuOff).
+            if (cfg.enabled && dev.superchunk.compat.BetterCubicChunksCompat.keepsGpuOff()) {
+                cfg.enabled = false;
+            }
             LOGGER.info("[SuperChunk-GPU] Loaded config: enabled={}, platformIndex={}, deviceIndex={}, desiredFp={}, selftest.noise={}, selftest.dfc={}, selftest.gpu_parity={}, profile={}, latticeCoords={}, mappedBuffers={}, coalesce={}, fuseInterpolated={}, asyncReadback={}, offloadBiome={}, batchChunks={}, batchLimit={}, batchWindowMicros={}, batchPipelineDepth={}, mergeKernels={}, subLatticeGpu={}, decideFp32={}, decideFmaContract={}, climateFp32={}",
                     cfg.enabled, cfg.platformIndex, cfg.deviceIndex, cfg.fpMode.token(), cfg.selftestNoise, cfg.selftestDfc, cfg.selftestGpuParity, cfg.profile, cfg.latticeCoords, cfg.mappedBuffers, cfg.coalesce, cfg.fuseInterpolated, cfg.asyncReadback, cfg.offloadBiome, cfg.batchChunks, cfg.batchLimit, cfg.batchWindowMicros, cfg.batchPipelineDepth, cfg.mergeKernels, cfg.subLatticeGpu, cfg.decideFp32, cfg.decideFmaContract, cfg.climateFp32);
         } catch (Throwable t) {

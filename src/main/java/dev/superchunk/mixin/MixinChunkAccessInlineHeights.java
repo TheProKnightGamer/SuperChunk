@@ -5,6 +5,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -24,8 +25,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * EVERY call (~10⁵-10⁶/chunk from {@code getBlockState} bounds checks,
  * {@code getSectionIndex}, {@code Heightmap.getFirstAvailable}...). The values are
  * immutable for the life of the instance — vanilla itself freezes the section count at
- * construction — so we capture them once at constructor RETURN (the ctor body itself
- * only uses the accessor directly, never {@code this}-virtual calls: verified).
+ * construction — so we capture them once, right after the constructor stores the accessor.
+ * Not at constructor RETURN: vanilla's ctor body never asks {@code this} for a height, but
+ * another mod's RETURN hook may (Better Cubic Chunks builds the column's heightmaps there,
+ * GitHub #42), and a hook that sorts before ours then read a height of 0 —
+ * {@code Heightmap} made a 0-bit storage of it and no chunk of the world could be created.
+ * From the store on, the getters answer exactly when vanilla's would (before it, vanilla
+ * throws on the null accessor).
  *
  * <p>Bit-identical: same values, same arithmetic as the {@link LevelHeightAccessor}
  * defaults. Soft-overrides shadow the interface defaults; the two concrete delegators
@@ -48,7 +54,13 @@ public abstract class MixinChunkAccessInlineHeights implements LevelHeightAccess
     @Unique
     private int superchunk$topYInclusive;
 
-    @Inject(method = "<init>", at = @At("RETURN"), require = 0)
+    @Inject(
+            method = "<init>",
+            at = @At(
+                    value = "FIELD",
+                    target = "Lnet/minecraft/world/level/chunk/ChunkAccess;levelHeightAccessor:Lnet/minecraft/world/level/LevelHeightAccessor;",
+                    opcode = Opcodes.PUTFIELD,
+                    shift = At.Shift.AFTER))
     private void superchunk$initHeights(CallbackInfo ci) {
         this.superchunk$height = this.levelHeightAccessor.getHeight();
         this.superchunk$bottomY = this.levelHeightAccessor.getMinBuildHeight();
