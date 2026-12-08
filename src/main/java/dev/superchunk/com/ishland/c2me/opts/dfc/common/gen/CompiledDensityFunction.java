@@ -75,7 +75,8 @@ public class CompiledDensityFunction extends SubCompiledDensityFunction {
                 } else {
                     // SuperChunk: a visitor that is not one of the game's own put something else in
                     // a cache marker's place (on NeoForge 1.21.1 Better Cubic Chunks swaps the 2D
-                    // caches for a per-column memo, GitHub #42). The compiled code can only hold a
+                    // caches for a per-column memo, GitHub #42; on Forge the same was needed for
+                    // DH Turbo, GitHub #46). The compiled code can only hold a
                     // marker there, so hand the visitor the vanilla tree this was compiled from:
                     // the result is what it would get without the compiler. Throwing here made
                     // every such mod fall back or fail.
