@@ -1,6 +1,38 @@
 # NeoForge 1.21.1 → Forge 1.20.1 port notes
 
-## FOUR FIXES FOR MODS THAT RAISE THE WORLD HEIGHT OR REWRITE DENSITY FUNCTIONS (GitHub #42, 2026-12-06, latest) — port
+## SPARSE TERRAIN SAMPLER API (GitHub #46, contributed by James-bb-ALT, 2026-12-07, latest) — Forge only, neo has none
+
+- **What:** `dev.superchunk.api.sparse` (`SparseTerrainSampler.sampleColumns`, `SparseSampleRequest`,
+  `SparseSampleResult`): surface heights for a grid of columns from a density function, for LOD generators that do
+  not want whole chunks (written for DH Turbo). Nothing in SuperChunk calls it.
+- **How it answers:**
+  - With a `SubCompiledDensityFunction` that has a GPU form and the backend up, one dispatch evaluates every column
+    over 128 blocks around `hintY` (through `GpuDfcDelegate.fill`, so batches under 1,024 points are refused there
+    and go to the CPU). The first solid level from the top of that band is the height, interpolated inside the
+    cell. Values within 1e-3 of zero are computed again on the CPU; columns solid at the band's top or empty over
+    the whole band are searched on the CPU.
+  - Otherwise, and above 65,536 points, and when 8 calls are already on the device: on the CPU, each column
+    searched up or down from the height of the column before it.
+- **The pull request's `mapAll` fallback** is the one af8f51f added the day before; the merge keeps the existing lines.
+- **Checked 2026-12-07** (Forge 47.3.0, a test build that calls the API after server start; overworld
+  `finalDensity`, 4-block grid, cell height 8, 5 places, grids of 5x5 to 64x64 columns):
+  - No error and nothing thrown on either path, GPU mode on and off; 960 calls from 16 threads at once: none threw,
+    and with GPU mode on 480 ran on the device and 480 on the CPU (the 8-call limit). The device stayed usable for
+    world generation, and a pregen after it saved every chunk.
+  - Against the generator's own height (`getBaseHeight`, ocean floor): equal in 80 to 100% of columns on either path;
+    the rest are columns with caves, where a search that stops at the first air-to-solid change finds the cave
+    (up to 112 blocks off on the CPU path, 67 on the device path). A caller that wants the terrain top should pass a
+    density without caves.
+  - **The two paths are different searches and do not always agree:** the same request gave the same height on both
+    in 90 to 100% of columns. So a call that falls back (device busy, batch too small or too large) can return other
+    heights than the same call on the device.
+  - Not checked for sizes: a negative width or height throws `NegativeArraySizeException`, and a column count past
+    2^31 overflows and throws `ArrayIndexOutOfBoundsException`. Each calling thread gets its own device queue and
+    buffers, kept until the server stops.
+  - Not tested with DH Turbo itself (no jar on the test machine); the contributor reports it live with DH Turbo
+    1.6.3 and Distant Horizons 3.3.3.
+
+## FOUR FIXES FOR MODS THAT RAISE THE WORLD HEIGHT OR REWRITE DENSITY FUNCTIONS (GitHub #42, 2026-12-06) — port
 
 Found on NeoForge 1.21.1 while making Better Cubic Chunks work (worlds of 16x16x16 cubes, 32,768 blocks tall; it has
 no Forge 1.20.1 build, so the mod itself and the light-engine stand-down that goes with it are neo only). None of the
