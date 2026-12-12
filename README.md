@@ -140,6 +140,10 @@ Fixed since 0.6.1:
 Fixed since 0.7.0:
 - no world could be created with Bye Pregen and Fabric API installed together, as in packs with
   Sinytra Connector ([#48](https://github.com/TheProKnightGamer/SuperChunk/issues/48)).
+- with Bye Pregen, light sources placed by world generation (lava, torches, glow lichen) gave no
+  light to the blocks around them until something next to them changed, and Distant Horizons'
+  own LOD generation failed for some chunks and built wrong LODs for others
+  ([#49](https://github.com/TheProKnightGamer/SuperChunk/issues/49)).
 
 Not compatible: **Better Chunk Loading** and **Moonrise**, which replace the same chunk system
 SuperChunk does. The game stops at startup and names the mod to remove.

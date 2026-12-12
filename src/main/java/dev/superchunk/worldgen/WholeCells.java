@@ -1,5 +1,6 @@
 package dev.superchunk.worldgen;
 
+import dev.superchunk.compat.PlainContainers;
 import dev.superchunk.compat.LithiumBlockTracking;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -58,8 +59,9 @@ public final class WholeCells {
             final int y = y0 + cy;
             final int ly = y & 15;
             final LevelChunkSection section = chunk.getSection(chunk.getSectionIndex(y));
-            if (realSetBlock) {
-                // A block-counting mixin we could not bind: its hooks live in setBlockState.
+            if (realSetBlock || !PlainContainers.plain(section.states)) {
+                // A block-counting mixin we could not bind (its hooks live in setBlockState), or a section that
+                // keeps its blocks outside the palette storage (PlainContainers).
                 for (int cx = 0; cx < w; cx++) {
                     for (int cz = 0; cz < w; cz++) {
                         section.setBlockState(lx0 + cx, ly, lz0 + cz, state, false);

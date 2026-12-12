@@ -1,5 +1,6 @@
 package dev.superchunk.chunkio;
 
+import dev.superchunk.compat.PlainContainers;
 import dev.superchunk.net.caffeinemc.mods.lithium.common.world.chunk.LithiumHashPalette;
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
@@ -108,6 +109,9 @@ public final class DirectPaletteEncoder {
 
     /** The {@code block_states} tag of {@code container}, or {@code null} to use the codec. */
     public static CompoundTag blockStates(PalettedContainer<BlockState> container) {
+        if (!PlainContainers.plain(container)) {
+            return null; // its blocks are not in data: the codec asks the container itself
+        }
         Scratch scratch = SCRATCH.get();
         if (scratch.busy) {
             return null; // reentered from a palette callback: leave it to the codec
@@ -142,7 +146,7 @@ public final class DirectPaletteEncoder {
 
     /** The {@code biomes} tag of {@code container}, or {@code null} to use the codec. */
     public static CompoundTag biomes(PalettedContainerRO<Holder<Biome>> container, Registry<Biome> registry) {
-        if (!(container instanceof PalettedContainer<Holder<Biome>> biomes)) {
+        if (!(container instanceof PalettedContainer<Holder<Biome>> biomes) || !PlainContainers.plain(biomes)) {
             return null;
         }
         Scratch scratch = SCRATCH.get();
