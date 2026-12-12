@@ -394,7 +394,8 @@ tasks.named('test') { failOnNoDiscoveredTests = false }
     flatFillRegressionTest: 'dev.superchunk.worldgen.FlatFillTest',
     kernelBuildGuardRegressionTest: 'dev.superchunk.gpu.KernelBuildGuardTest',
     overwriteStandDownRegressionTest: 'dev.superchunk.OverwriteStandDownTest',
-    tallWorldKeysRegressionTest: 'dev.superchunk.worldgen.TallWorldKeysTest'
+    tallWorldKeysRegressionTest: 'dev.superchunk.worldgen.TallWorldKeysTest',
+    fabricBiomeSeedRegressionTest: 'dev.superchunk.compat.FabricBiomeSeedTest'
 ].each { taskName, testMain ->
     def regression = tasks.register(taskName, JavaExec) {
         group = 'verification'

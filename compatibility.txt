@@ -23,7 +23,11 @@ SUMMARY
     PASS after a SuperChunk fix ....... 1  (Radium — see FIXED)
     Unfixable incompatibilities ....... 0  (in the top-50 sweep; see INCOMPATIBLE for those
                                           found later outside it)
-  Found later, outside this run ....... 16 (ModernFix, singleplayer only — FIXED;
+  Found later, outside this run ....... 18 (ModernFix, singleplayer only — FIXED;
+                                          Bye?Pregen! with Fabric API, as in packs with
+                                          Sinytra Connector (GitHub #48) — FIXED;
+                                          Bye?Pregen! block light at worldgen light
+                                          sources (GitHub #49) — FIXED;
                                           Collections Of Optimizations, Bye?Pregen! YA light,
                                           Villager Guard Gunners (GitHub #35) — FIXED;
                                           Better Cubic Chunks (GitHub #42) — FIXED, with the
@@ -240,6 +244,82 @@ COMPATIBLE  (booted cleanly alongside SuperChunk)
 =============================================================
 FIXED  (was incompatible; SuperChunk changed to support it)
 =============================================================
+  byepregen  Bye?Pregen! (block light) ............ worldgen light sources gave no light
+    (Bye Pregen 1.2.0.0 on NeoForge, 1.1.3.3 on Forge)
+
+    GitHub #49, 2026-12-11: with Bye Pregen, light-emitting blocks placed while a chunk generates
+    (lava, glow lichen, magma, torches, cave vines with berries, amethyst) had no block light around
+    them, and none in their own block. A later block update next to one (flowing lava) lit it.
+
+    Bye Pregen stores the blocks of a chunk that is still generating in its own container, a
+    PalettedContainer subclass (ArenaBlockStatePalettedContainer). It turns it into a vanilla one
+    when the chunk becomes FULL, unless its server-runtime option keeps it for finished chunks too.
+    Its vanilla palette and bit storage (PalettedContainer.data) are a shared all-air placeholder;
+    it overrides the methods that read and write blocks. The bundled light engine finds a section's
+    light sources by reading the palette and storage directly (BlockStarLightEngine.
+    getSourcesByPalette, and edgeRowsWithSource for the edge checks). It read the placeholder, saw
+    air, and lit nothing. Light is computed before the chunk is FULL, so every generated chunk was
+    affected; sky light was not (it reads blocks through the container).
+
+    Now every SuperChunk fast path that reads or writes a container's data directly first checks
+    that the container is a plain PalettedContainer (compat/PlainContainers), and otherwise goes
+    through the container's own methods as vanilla does: the light source scan and edge rows, the
+    deep surface pass, the save-time palette encoder, the noise fill's direct writes (Noisium, whole
+    cells, the GPU fill), the superflat layer fill, and Distant Horizons' LOD and heightmap readers.
+    Three of them failed with 0.7.0:
+    - the light engine, in every world;
+    - the noise fill, wherever Bye Pregen leaves a chunk to the game's own fill instead of filling
+      it itself: adding a block to the placeholder palette throws (it has no resize handler), so
+      the chunk failed to generate. Seen with Distant Horizons generating LODs (below); by the code,
+      also a chunk generator that extends NoiseBasedChunkGenerator, or ReTerraForged installed
+      (both untested);
+    - Distant Horizons' LOD and heightmap readers, on the chunks DH generates itself: they read the
+      placeholder, and the LODs and heightmaps they built differed from DH's own.
+    The others did not reach the placeholder in testing. Bye Pregen's arena hooks
+    ProtoChunk.setBlockState, which makes the superflat fill stand down (a superflat world with
+    Bye Pregen kept all 33 layers with 0.7.0). Bye Pregen's overwrite of PalettedContainer.acquire,
+    which pack calls, makes the save-time encoder stand down (unfinished chunks saved by 0.7.0 with
+    Bye Pregen held their blocks). The checks there keep it so if either ever changes.
+
+    Tested 2026-12-11, seed 8675309, radius 160 (441 chunks), by reading the saved world: every
+    light-emitting block in a FULL chunk must hold at least its own light level, and air beside it
+    one less. NeoForge: 0.7.0 with Bye Pregen 15,842 of 15,969 sources unlit (99.2%), the fix with
+    Bye Pregen 0 of 15,971, and with server-runtime on 0 of 15,972; 0.7.0 alone, the fix alone and
+    Bye Pregen alone 0. Forge: 0.7.0 with Bye Pregen 22,294 of 22,788 unlit (97.8%), the fix with
+    Bye Pregen and the fix alone 0. Sky light: no stone with sky light in any of them. Distant
+    Horizons 3.3.3 with Bye Pregen, "/dh pregen" radius 32 with -Dsuperchunk.dh.lodVerify=true
+    (each LOD also built by DH's own code and compared), NeoForge: 0.7.0 failed 203 chunk
+    generations with the error above and logged LOD and heightmap mismatches; the fix 0 and 0.
+    Workaround for 0.7.0: leave out Bye Pregen, or set enabled = "False" under [worldgen.arena] in
+    config/byepregen.toml (tested on NeoForge: 0 unlit; Forge's Bye Pregen has the same option). That
+    also turns off Bye Pregen's density column compiler, which needs the arena.
+
+  byepregen + fabric_biome_api_v1  Bye?Pregen! with Fabric API ... no world could be created
+    (Bye Pregen 1.2.0.0 and Forgified Fabric API 0.116.14 on NeoForge; 1.1.3.3 and 0.92.6 on Forge)
+
+    GitHub #48, 2026-12-09: SuperChunk 0.7.0 in a pack of about 290 mods with Sinytra Connector,
+    which brings Forgified Fabric API. Every chunk failed at structure starts with
+    "NullPointerException: Cannot invoke "java.lang.Long.longValue()" because "this.seed" is null"
+    at Climate$Sampler.fabric_getSeed, and the world stopped with "Exception initializing level".
+    The three mods are enough: any two of them work.
+
+    The Fabric biome API keeps the level seed on the level's Climate.Sampler object. A hook at the
+    end of RandomState's constructor (priority 1000) sets it on the sampler in the field, and a hook
+    at the end of every NoiseChunk's constructor reads it back. Compiling the density functions
+    replaces the sampler. Normally that happens before the API's hook (MixinNoiseConfig, priority
+    900) and the new sampler gets the seed. With Bye Pregen installed the compile runs after other
+    mods' hooks (MixinNoiseConfigLate, priority 1100, so that Bye Pregen 1.1.x reads the vanilla
+    router; see the Bye Pregen YA light entry), and the seed stayed on the sampler that was thrown
+    away. Now the compile hands the constructor's seed to the sampler it stored, through the API's
+    own interface (compat/FabricBiomeApiCompat; nothing happens without the API), on both paths.
+
+    Tested 2026-12-09, both loaders, seed 8675309, radius 256: the 0.7.0 jar with both mods fails as
+    reported; the fixed jar with both pregenerates the overworld and the End with no chunk errors.
+    Noise-fill and surface hashes, 1,369 chunks, none differing: 0.7.0 alone against the fix alone,
+    the fix alone against the fix with Fabric API, and (surface) the fix with Bye Pregen against the
+    fix with both. Regression test: fabricBiomeSeedRegressionTest, which fails without the call.
+    Workaround for 0.7.0: leave out Bye Pregen.
+
   bettercubicchunks  Better Cubic Chunks ..................... no cubic world could be created
     (0.1.1 for NeoForge 1.21.1; the newer builds could not be downloaded on the test machine)
 

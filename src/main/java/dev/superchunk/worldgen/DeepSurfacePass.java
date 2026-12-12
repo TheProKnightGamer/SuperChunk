@@ -1,5 +1,6 @@
 package dev.superchunk.worldgen;
 
+import dev.superchunk.compat.PlainContainers;
 import dev.superchunk.compat.LithiumBlockTracking;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
@@ -159,9 +160,12 @@ public final class DeepSurfacePass {
             if (section.hasOnlyAir()) {
                 continue;
             }
-            Palette<BlockState> palette = section.states.data.palette();
+            // A container that keeps its blocks outside data (PlainContainers) is written block by block, as with the
+            // global palette: its palette and storage are not the section's blocks.
+            boolean plain = PlainContainers.plain(section.states);
+            Palette<BlockState> palette = plain ? section.states.data.palette() : null;
             int stoneId = -1;
-            boolean global = palette instanceof GlobalPalette;
+            boolean global = !plain || palette instanceof GlobalPalette;
             if (!global) {
                 for (int i = 0; i < palette.getSize(); i++) {
                     if (palette.valueFor(i) == this.stone) {

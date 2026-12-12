@@ -1,5 +1,6 @@
 package dev.superchunk.worldgen;
 
+import dev.superchunk.compat.PlainContainers;
 import dev.superchunk.compat.LithiumBlockTracking;
 import java.util.Arrays;
 import java.util.EnumSet;
@@ -218,6 +219,9 @@ public final class FlatFill {
         for (int s = 0; s < sections.length; s++) {
             LevelChunkSection section = sections[s];
             PalettedContainer<BlockState> states = section.states;
+            if (!PlainContainers.plain(states)) {
+                return "section " + s + " keeps its blocks outside the palette storage (" + states.getClass().getName() + ")";
+            }
             if (section.nonEmptyBlockCount != 0 || section.tickingBlockCount != 0 || section.tickingFluidCount != 0
                     || states.strategy != PalettedContainer.Strategy.SECTION_STATES || states.maybeHas(state -> state != Game.AIR)) {
                 return "section " + s + " is not empty";
