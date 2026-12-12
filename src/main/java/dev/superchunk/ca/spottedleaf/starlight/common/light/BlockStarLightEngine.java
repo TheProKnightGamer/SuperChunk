@@ -1,5 +1,6 @@
 package dev.superchunk.ca.spottedleaf.starlight.common.light;
 
+import dev.superchunk.compat.PlainContainers;
 import dev.superchunk.ca.spottedleaf.starlight.common.blockstate.ExtendedAbstractBlockState;
 import dev.superchunk.ca.spottedleaf.starlight.mixin.common.chunk.PalettedContainerAccess;
 import dev.superchunk.ca.spottedleaf.starlight.common.chunk.ExtendedChunk;
@@ -236,7 +237,9 @@ public final class BlockStarLightEngine extends StarLightEngine {
             final PalettedContainer<BlockState> states = section.states;
             final int offY = sectionY << 4;
 
-            if ((this.fastPaths & FAST_PALETTE_SKIPS) != 0 && this.getSourcesByPalette(lightAccess, states.data, offX, offY, offZ, sources)) {
+            // a container that keeps its blocks outside data (PlainContainers) gets the full scan, which reads through it
+            if ((this.fastPaths & FAST_PALETTE_SKIPS) != 0 && PlainContainers.plain(states)
+                    && this.getSourcesByPalette(lightAccess, states.data, offX, offY, offZ, sources)) {
                 continue;
             }
 
@@ -257,13 +260,18 @@ public final class BlockStarLightEngine extends StarLightEngine {
 
     // SuperChunk: the edge check's row test needs the rows of a face layer that hold a possible light source. None
     // when the section's palette has none; otherwise the layer's 256 blocks are looked up by palette id, as
-    // getSourcesByPalette does. Storage it does not read (the global palette) makes every row one to check.
+    // getSourcesByPalette does. Storage it does not read (the global palette, or a container that keeps its blocks
+    // outside data: PlainContainers) makes every row one to check.
     @Override
     protected int edgeRowsWithSource(final int sectionIndex, final boolean xFace, final int layer) {
         if ((this.getPaletteFlags(sectionIndex) & PALETTE_EMITTER) == 0) {
             return 0;
         }
-        final PalettedContainer.Data<BlockState> data = this.sectionCache[sectionIndex].getStates().data;
+        final PalettedContainer<BlockState> states = this.sectionCache[sectionIndex].getStates();
+        if (!PlainContainers.plain(states)) {
+            return 0xFFFF;
+        }
+        final PalettedContainer.Data<BlockState> data = states.data;
         final Palette<BlockState> palette = data.palette();
         final BitStorage storage = data.storage();
         final int bits = storage.getBits();

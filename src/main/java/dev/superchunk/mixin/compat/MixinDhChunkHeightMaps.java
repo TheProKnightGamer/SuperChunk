@@ -1,5 +1,6 @@
 package dev.superchunk.mixin.compat;
 
+import dev.superchunk.compat.PlainContainers;
 import com.seibel.distanthorizons.api.DhApi;
 import com.seibel.distanthorizons.core.logging.DhLogger;
 import com.seibel.distanthorizons.core.wrapperInterfaces.block.IBlockStateWrapper;
@@ -270,6 +271,10 @@ public abstract class MixinDhChunkHeightMaps {
                                 if (wrappers == null) {
                                     wrappers = sectionWrappers[s] = new IBlockStateWrapper[1];
                                 }
+                            } else if (!PlainContainers.plain(levelSection.getStates())) {
+                                // its blocks are not in data (PlainContainers: Bye Pregen's arena storage while a chunk generates):
+                                // block by block, through DH's own read
+                                wrappers = null;
                             } else {
                                 PalettedContainer<BlockState> states = levelSection.getStates();
                                 PalettedContainer.Data<BlockState> data = states.data;

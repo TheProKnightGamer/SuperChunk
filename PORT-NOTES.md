@@ -1,6 +1,40 @@
 # NeoForge 1.21.1 → Forge 1.20.1 port notes
 
-## BYE PREGEN + FABRIC API: NO WORLD COULD BE CREATED (GitHub #48, 2026-12-09, latest) — same change as neo
+## BYE PREGEN: WORLDGEN LIGHT SOURCES GAVE NO LIGHT (GitHub #49, 2026-12-11, latest) — same change as neo
+
+- **What happened:** with Bye?Pregen!, light-emitting blocks placed while a chunk generates (lava, glow lichen,
+  magma, torches, cave vines, amethyst) had no block light, not even in their own block, until a block update next
+  to one relit it. Reported without a loader; both 0.7.0 jars do it.
+- **Why:** Bye Pregen keeps the blocks of a generating chunk in `ArenaBlockStatePalettedContainer`, a
+  `PalettedContainer` subclass, and turns it into a vanilla container when the chunk becomes FULL (unless its
+  `server-runtime` option keeps it for finished chunks too). Its `data` (palette and bit storage) is a shared all-air
+  placeholder whose palette has no resize handler; it overrides `get`, `getAndSet`, `maybeHas`, `getAll`, `count`,
+  `pack` and the rest. The bundled light engine's `getSourcesByPalette` and `edgeRowsWithSource` read `data`
+  directly, saw air and found no sources. Light runs before FULL, so every generated chunk was hit. Sky light reads
+  blocks through the container and was right: `PalettedContainerAccess.superchunk$get` is an invoker of the
+  protected `get(int)` (`m_63085_`), so it dispatches to the override.
+- **Fix:** `compat/PlainContainers.plain(container)` (`getClass() == PalettedContainer.class`) in front of every
+  fast path that reads or writes `data`; anything else goes through the container's methods: the light source scan
+  and edge rows, `DeepSurfacePass` (treated like the global palette), `DirectPaletteEncoder` (codec instead),
+  Noisium's direct write, `WholeCells`, `CompactConsume` (never "fresh"; `writeBlock` uses `setBlockState`),
+  `FlatFill.ineligible`, and the two DH section readers (`MixinDhLodBuilderRuns`, `MixinDhChunkHeightMaps`: block by
+  block).
+- **Which of those failed with 0.7.0** (neo runs; the code is the same here): the light engine; the noise-fill direct
+  writes, which throw on the placeholder palette wherever Bye Pregen leaves a chunk to the game's fill (DH's own
+  generation did, 203 chunk generations failed; by the code also a `NoiseBasedChunkGenerator` subclass or
+  ReTerraForged, untested); the DH readers on DH-generated chunks (LOD and heightmap mismatches under
+  `-Dsuperchunk.dh.lodVerify=true`). The others stood down already: Bye Pregen's arena hooks
+  `ProtoChunk.setBlockState` (superflat fill), and its `@Overwrite` of `acquire`, which `pack` calls, counts as a hook
+  on `pack` (save encoder).
+- **Checked 2026-12-11** (Forge 47.3.0, Bye Pregen 1.1.3.3, seed 8675309, radius 160, 613 FULL chunks, a script that
+  checks the saved block light at every light-emitting block): 0.7.0 with Bye Pregen 22,294 of 22,788 sources
+  unlit (97.8%); the fixed jar with Bye Pregen 0 of 22,703; the fixed jar alone 0. No stone with sky light in any.
+  NeoForge the same (99.2% -> 0). The DH run was on NeoForge only (DH 3.3.3, `/dh pregen` r32): 0.7.0 203 failed
+  generations and mismatches, the fix none.
+- **Workaround for 0.7.0:** `enabled = "False"` under `[worldgen.arena]` in `config/byepregen.toml` (checked on neo;
+  it also turns off Bye Pregen's density column compiler).
+
+## BYE PREGEN + FABRIC API: NO WORLD COULD BE CREATED (GitHub #48, 2026-12-09) — same change as neo
 
 - **What happened:** with SuperChunk, Bye?Pregen! and Forgified Fabric API together (Sinytra Connector brings the
   last one), every chunk failed at structure starts with `NullPointerException: Cannot invoke

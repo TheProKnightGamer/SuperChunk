@@ -1,5 +1,6 @@
 package dev.superchunk.gpu.dfc;
 
+import dev.superchunk.compat.PlainContainers;
 import dev.superchunk.com.ishland.c2me.base.mixin.access.IChunkNoiseSampler;
 import dev.superchunk.compat.LithiumBlockTracking;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
@@ -637,9 +638,10 @@ public final class CompactConsume {
                                      int[] hist, int[] pid, Mapping m, int nonAirCount) {
         PalettedContainer<BlockState> states = section.states;
         BitStorage pre = states.data.storage();
-        boolean fresh = pre.getBits() == 0 && states.data.palette().valueFor(0) == AIR;
+        // A container that keeps its blocks outside data (PlainContainers) is never "fresh": its data is a placeholder.
+        boolean fresh = PlainContainers.plain(states) && pre.getBits() == 0 && states.data.palette().valueFor(0) == AIR;
         if (!fresh) {
-            // Pre-populated/polluted section (never in practice at noise time): vanilla
+            // Pre-populated/polluted section (never in practice at noise time), or one with foreign storage: vanilla
             // semantics per block — write only non-air bytes, full previous-state
             // accounting via the real setBlockState (Lithium's inject applies).
             sectionsSlowWrite.increment();
@@ -989,6 +991,10 @@ public final class CompactConsume {
      * per-block writes interleave with CPU-decided cells.
      */
     private static void writeBlock(LevelChunkSection section, int x, int y, int z, BlockState state) {
+        if (!PlainContainers.plain(section.states)) {
+            section.setBlockState(x, y, z, state, false); // its blocks are not in data (PlainContainers)
+            return;
+        }
         section.nonEmptyBlockCount += 1;
         if (!state.getFluidState().isEmpty()) {
             section.tickingFluidCount += 1;

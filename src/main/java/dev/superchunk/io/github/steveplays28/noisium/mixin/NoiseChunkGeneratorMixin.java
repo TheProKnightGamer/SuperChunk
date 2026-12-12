@@ -1,5 +1,6 @@
 package dev.superchunk.io.github.steveplays28.noisium.mixin;
 
+import dev.superchunk.compat.PlainContainers;
 import dev.superchunk.compat.LithiumBlockTracking;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.block.state.BlockState;
@@ -23,7 +24,9 @@ public abstract class NoiseChunkGeneratorMixin extends ChunkGenerator {
 		// A standalone Lithium's counting mixin is live but could not be bound (see
 		// LithiumBlockTracking): the direct palette write below would leave ITS counters
 		// stale, so take the real setBlockState path — the foreign hooks run inside it.
-		if (LithiumBlockTracking.directWritesUnsafe()) {
+		// The same when the section keeps its blocks outside the palette storage (PlainContainers: Bye Pregen's arena
+		// storage, if its own fill leaves a chunk to this one).
+		if (LithiumBlockTracking.directWritesUnsafe() || !PlainContainers.plain(chunkSection.states)) {
 			return chunkSection.setBlockState(chunkSectionBlockPosX, chunkSectionBlockPosY, chunkSectionBlockPosZ, blockState, lock);
 		}
 
