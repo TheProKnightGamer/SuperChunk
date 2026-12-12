@@ -8,6 +8,11 @@ package dev.superchunk.com.ishland.c2me.opts.dfc.common.ducks;
  */
 public interface IRouterCompile {
 
-    /** Runs once per {@code RandomState}, at the end of its constructor. */
-    void superchunk$compileRouter();
+    /**
+     * Runs once per {@code RandomState}, at the end of its constructor.
+     *
+     * @param levelSeed the constructor's seed: the new sampler is handed what other mods' constructor
+     *                  hooks keep on the sampler object ({@code FabricBiomeApiCompat})
+     */
+    void superchunk$compileRouter(long levelSeed);
 }

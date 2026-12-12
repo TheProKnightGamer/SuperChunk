@@ -1,6 +1,34 @@
 # NeoForge 1.21.1 → Forge 1.20.1 port notes
 
-## SPARSE TERRAIN SAMPLER API (GitHub #46, contributed by James-bb-ALT, 2026-12-07, latest) — Forge only, neo has none
+## BYE PREGEN + FABRIC API: NO WORLD COULD BE CREATED (GitHub #48, 2026-12-09, latest) — same change as neo
+
+- **What happened:** with SuperChunk, Bye?Pregen! and Forgified Fabric API together (Sinytra Connector brings the
+  last one), every chunk failed at structure starts with `NullPointerException: Cannot invoke
+  "java.lang.Long.longValue()" because "this.seed" is null` at `Climate$Sampler.fabric_getSeed`, and the server
+  stopped with "Exception initializing level". Any two of the three work. Reported on NeoForge 0.7.0; the Forge 0.7.0
+  jar (af8f51f) does the same.
+- **Why:** the Fabric biome API keeps the level seed on the level's `Climate.Sampler` object. Its hook at the end of
+  `RandomState`'s constructor (priority 1000) calls `fabric_setSeed(seed)` on the sampler in the field; its hook at
+  the end of every `NoiseChunk`'s constructor reads it back and unboxes a null on a sampler the first hook never saw.
+  Compiling the density functions replaces the sampler. `MixinNoiseConfig` does that at priority 900, before the
+  API's hook, so the new sampler got the seed. With Bye Pregen installed the compile is `MixinNoiseConfigLate`,
+  priority 1100 (since a17f62f, so that Bye Pregen 1.1.x reads the vanilla router), after the API's hook: the seed
+  stayed on the sampler that was thrown away.
+- **Fix:** the compile takes the constructor's seed and hands it to the sampler it has just stored, through the
+  API's own interface (`compat/FabricBiomeApiCompat.seedSampler`: looked up by name on the sampler's class, does
+  nothing without the API). On both paths, so it no longer depends on the order of the hooks.
+- **Test:** `fabricBiomeSeedRegressionTest` (`FabricBiomeSeedTest`): the seed arrives through a stand-in for the
+  API's interface, objects without it are left alone, the compile calls it after the store with the sampler field
+  and its seed parameter, and both hooks pass the constructor's seed. It fails with the call removed (checked on neo).
+- **Checked 2026-12-09** (Forge 47.3.0, Bye Pregen 1.1.3.3, Forgified Fabric API 0.92.6+1.11.15+1.20.1, seed 8675309,
+  radius 256):
+  - the 0.7.0 jar with both mods: the server does not start, with the error above; the fixed jar with both: the
+    overworld and the End pregenerate, no chunk errors;
+  - noise-fill and surface hashes, 1,369 chunks, none differing: 0.7.0 alone against the fixed jar alone, and the
+    fixed jar alone against the fixed jar with Forgified Fabric API. Surface hashes of the fixed jar with Bye Pregen
+    against the fixed jar with both: none differing (with Bye Pregen its own fill runs and no fill hash is written).
+
+## SPARSE TERRAIN SAMPLER API (GitHub #46, contributed by James-bb-ALT, 2026-12-07) — Forge only, neo has none
 
 - **What:** `dev.superchunk.api.sparse` (`SparseTerrainSampler.sampleColumns`, `SparseSampleRequest`,
   `SparseSampleResult`): surface heights for a grid of columns from a density function, for LOD generators that do
