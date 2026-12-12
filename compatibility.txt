@@ -23,7 +23,9 @@ SUMMARY
     PASS after a SuperChunk fix ....... 1  (Radium — see FIXED)
     Unfixable incompatibilities ....... 0  (in the top-50 sweep; see INCOMPATIBLE for those
                                           found later outside it)
-  Found later, outside this run ....... 16 (ModernFix, singleplayer only — FIXED;
+  Found later, outside this run ....... 17 (ModernFix, singleplayer only — FIXED;
+                                          Bye?Pregen! with Fabric API, as in packs with
+                                          Sinytra Connector (GitHub #48) — FIXED;
                                           Collections Of Optimizations, Bye?Pregen! YA light,
                                           Villager Guard Gunners (GitHub #35) — FIXED;
                                           Better Cubic Chunks (GitHub #42) — FIXED, with the
@@ -240,6 +242,32 @@ COMPATIBLE  (booted cleanly alongside SuperChunk)
 =============================================================
 FIXED  (was incompatible; SuperChunk changed to support it)
 =============================================================
+  byepregen + fabric_biome_api_v1  Bye?Pregen! with Fabric API ... no world could be created
+    (Bye Pregen 1.2.0.0 and Forgified Fabric API 0.116.14 on NeoForge; 1.1.3.3 and 0.92.6 on Forge)
+
+    GitHub #48, 2026-12-09: SuperChunk 0.7.0 in a pack of about 290 mods with Sinytra Connector,
+    which brings Forgified Fabric API. Every chunk failed at structure starts with
+    "NullPointerException: Cannot invoke "java.lang.Long.longValue()" because "this.seed" is null"
+    at Climate$Sampler.fabric_getSeed, and the world stopped with "Exception initializing level".
+    The three mods are enough: any two of them work.
+
+    The Fabric biome API keeps the level seed on the level's Climate.Sampler object. A hook at the
+    end of RandomState's constructor (priority 1000) sets it on the sampler in the field, and a hook
+    at the end of every NoiseChunk's constructor reads it back. Compiling the density functions
+    replaces the sampler. Normally that happens before the API's hook (MixinNoiseConfig, priority
+    900) and the new sampler gets the seed. With Bye Pregen installed the compile runs after other
+    mods' hooks (MixinNoiseConfigLate, priority 1100, so that Bye Pregen 1.1.x reads the vanilla
+    router; see the Bye Pregen YA light entry), and the seed stayed on the sampler that was thrown
+    away. Now the compile hands the constructor's seed to the sampler it stored, through the API's
+    own interface (compat/FabricBiomeApiCompat; nothing happens without the API), on both paths.
+
+    Tested 2026-12-09, both loaders, seed 8675309, radius 256: the 0.7.0 jar with both mods fails as
+    reported; the fixed jar with both pregenerates the overworld and the End with no chunk errors.
+    Noise-fill and surface hashes, 1,369 chunks, none differing: 0.7.0 alone against the fix alone,
+    the fix alone against the fix with Fabric API, and (surface) the fix with Bye Pregen against the
+    fix with both. Regression test: fabricBiomeSeedRegressionTest, which fails without the call.
+    Workaround for 0.7.0: leave out Bye Pregen.
+
   bettercubicchunks  Better Cubic Chunks ..................... no cubic world could be created
     (0.1.1 for NeoForge 1.21.1; the newer builds could not be downloaded on the test machine)
 

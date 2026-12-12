@@ -31,16 +31,18 @@ public class MixinNoiseConfig implements IRouterCompile {
     @Shadow @Final private Climate.Sampler sampler;
 
     @Inject(method = "<init>", at = @At("RETURN"))
-    private void postCreate(CallbackInfo ci) {
+    private void postCreate(net.minecraft.world.level.levelgen.NoiseGeneratorSettings settings,
+                            net.minecraft.core.HolderGetter<net.minecraft.world.level.levelgen.synth.NormalNoise.NoiseParameters> noises,
+                            long levelSeed, CallbackInfo ci) {
         // SuperChunk: with Bye?Pregen! installed, MixinNoiseConfigLate compiles instead, after its hooks.
         if (!dev.superchunk.compat.ByePregenCompat.compileRouterLate()) {
-            this.superchunk$compileRouter();
+            this.superchunk$compileRouter(levelSeed);
         }
     }
 
     /** Compiles this level's router and climate sampler, from postCreate or {@link MixinNoiseConfigLate}. */
     @Override
-    public void superchunk$compileRouter() {
+    public void superchunk$compileRouter(long levelSeed) {
         // SuperChunk: compiled functions and GPU kernels compute splines themselves; they never call
         // CubicSpline.Multipoint.apply. When another mod hooks that method (the spline speed-up then
         // gives way, dev.superchunk.OverwriteStandDown), its code runs only in the game's own
@@ -111,6 +113,10 @@ public class MixinNoiseConfig implements IRouterCompile {
             // Build the one merged program + resolve every deferred GPU delegate (or per-DF fallback).
             dev.superchunk.gpu.dfc.GpuDfcHook.endBatch();
         }
+        // SuperChunk: the sampler is a new object. The Fabric biome API keeps the level seed on the
+        // sampler object and set it on the one just replaced if its constructor hook ran first (it
+        // does when the compile is late); every NoiseChunk then failed on a null seed (GitHub #48).
+        dev.superchunk.compat.FabricBiomeApiCompat.seedSampler(this.sampler, levelSeed);
         // SuperChunk: the vanilla router stays reachable for mods that read its structure.
         if ((Object) this.router instanceof dev.superchunk.com.ishland.c2me.opts.dfc.common.ducks.IOriginalNoiseRouter kept) {
             kept.c2me$setOriginalNoiseRouter(superchunk$vanillaRouter);
