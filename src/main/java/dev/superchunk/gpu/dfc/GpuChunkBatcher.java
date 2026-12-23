@@ -4,9 +4,11 @@ import dev.superchunk.gpu.OpenCLBackend;
 import org.slf4j.Logger;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -71,6 +73,19 @@ public final class GpuChunkBatcher implements AutoCloseable {
      * per-chunk dispatch fallback — but the switch makes an A/B one flag wide.
      */
     private static final boolean SKIP_DEAD_GRIDS = !Boolean.getBoolean("superchunk.gpu.keepDeadGrids");
+    /**
+     * Order ready GPU batches by 2D Morton (Z-order) curve so adjacent chunks land in the
+     * same OpenCL dispatch (maximizing shared corner columns and GPU cache locality).
+     * Kill switch: {@code -Dsuperchunk.gpu.mortonOrder=false}.
+     */
+    static final boolean MORTON_ORDER = !"false".equalsIgnoreCase(
+            System.getProperty("superchunk.gpu.mortonOrder", "true"));
+    /**
+     * Opt-in hard drop for queued pre-teleport requests ({@code -Dsuperchunk.gpu.dropStaleEpoch=true}).
+     * Default {@code false}: on teleport, post-teleport requests are strictly prioritized ahead of
+     * pre-teleport ones without forcing unloaded/multiplayer requests onto CPU fallback.
+     */
+    static final boolean DROP_STALE_EPOCH = Boolean.getBoolean("superchunk.gpu.dropStaleEpoch");
     /** Shared sentinel handed to futures whose corner grids are provably unread. */
     static final double[] EMPTY_GRIDS = new double[0];
 
@@ -132,11 +147,19 @@ public final class GpuChunkBatcher implements AutoCloseable {
 
     // Drainer-thread-only scratch (no concurrency).
     private final Req[] liveScratch;
+    private final ArrayList<Req> sortScratch = new ArrayList<>();
     // Grow-only origin scratch reused across dispatchBatch calls (the dispatcher copies
     // it into slot staging synchronously during enqueueBatch, so reuse is safe). Never
     // shrinks, so enqueueBatch may receive an array LONGER than K*3 (guards relaxed to
     // <). Only the drainer thread touches this.
     private int[] originScratch;
+
+    // Teleport epoch token: bumped when a player teleports so destination chunks jump
+    // straight to the front of pending GPU batches (and optionally drop stale entries).
+    private final AtomicLong epoch = new AtomicLong(1L);
+    private final AtomicLong epochBumps = new AtomicLong();
+    private final AtomicLong epochStaleDropped = new AtomicLong();
+    private final AtomicLong mortonBatchesSorted = new AtomicLong();
 
     // Observability counters.
     private final AtomicLong requestCount = new AtomicLong();   // submit() calls accepted
@@ -302,7 +325,7 @@ public final class GpuChunkBatcher implements AutoCloseable {
             return new SubmitHandle(f, null);
         }
         GeometryKey key = new GeometryKey(null, strx, stry, strz, dimX, dimY, dimZ);
-        Req r = new Req(ox, oy, oz, key, f, aux);
+        Req r = new Req(ox, oy, oz, key, f, aux, null, epoch.get());
         SubmitHandle handle = new SubmitHandle(f, r);
         enqueueReq(r, f);
         return handle;
@@ -329,7 +352,7 @@ public final class GpuChunkBatcher implements AutoCloseable {
             return f;
         }
         GeometryKey key = new GeometryKey(target, strx, stry, strz, dimX, dimY, dimZ);
-        enqueueReq(new Req(ox, oy, oz, key, f, null), f);
+        enqueueReq(new Req(ox, oy, oz, key, f, null, null, epoch.get()), f);
         return f;
     }
 
@@ -398,7 +421,7 @@ public final class GpuChunkBatcher implements AutoCloseable {
             return new CombinedHandle(f, cf);
         }
         GeometryKey key = new GeometryKey(null, strx, stry, strz, dimX, dimY, dimZ);
-        Req r = new Req(ox, oy, oz, key, f, null, cf);
+        Req r = new Req(ox, oy, oz, key, f, null, cf, epoch.get());
         enqueueReq(r, f);
         return new CombinedHandle(f, cf);
     }
@@ -436,6 +459,77 @@ public final class GpuChunkBatcher implements AutoCloseable {
         return batchWindowNanos / 1_000L;
     }
 
+    /** Current teleport epoch token. */
+    public long currentEpoch() {
+        return epoch.get();
+    }
+
+    /** Number of times {@link #bumpEpoch()} has been called. */
+    public long epochBumps() {
+        return epochBumps.get();
+    }
+
+    /** Number of stale-epoch queued requests dropped (when {@code dropStaleEpoch=true}). */
+    public long epochStaleDropped() {
+        return epochStaleDropped.get();
+    }
+
+    /** Number of ready buckets sorted by epoch / Morton 2D Z-order before dispatch. */
+    public long mortonBatchesSorted() {
+        return mortonBatchesSorted.get();
+    }
+
+    /**
+     * Advances the teleport epoch so subsequently submitted (destination) requests are
+     * dispatched ahead of queued pre-teleport requests. Safe to call from any thread.
+     */
+    public long bumpEpoch() {
+        epochBumps.incrementAndGet();
+        return epoch.incrementAndGet();
+    }
+
+    /** Null-safe helper for callers without a direct handle to {@link #SHARED}. */
+    public static long bumpSharedEpoch() {
+        GpuChunkBatcher b = SHARED;
+        return b != null ? b.bumpEpoch() : 0L;
+    }
+
+    /**
+     * 2D Morton (Z-order) code interleaving 22-bit biased chunk coordinates so
+     * neighbouring {@code 2x2}/{@code 4x4} chunks sort contiguously into the same batch.
+     * Supports chunk coordinates in {@code [-2_097_152, 2_097_151]} ({@code ±33.5M} blocks
+     * at 16 blocks/chunk, covering vanilla's {@code ±30M}-block world border).
+     */
+    public static long morton2D(int chunkX, int chunkZ) {
+        long ux = (long) (chunkX + 0x200000) & 0x3FFFFFL;
+        long uz = (long) (chunkZ + 0x200000) & 0x3FFFFFL;
+        ux = (ux | (ux << 16)) & 0x0000FFFF0000FFFFL;
+        ux = (ux | (ux << 8))  & 0x00FF00FF00FF00FFL;
+        ux = (ux | (ux << 4))  & 0x0F0F0F0F0F0F0F0FL;
+        ux = (ux | (ux << 2))  & 0x3333333333333333L;
+        ux = (ux | (ux << 1))  & 0x5555555555555555L;
+        uz = (uz | (uz << 16)) & 0x0000FFFF0000FFFFL;
+        uz = (uz | (uz << 8))  & 0x00FF00FF00FF00FFL;
+        uz = (uz | (uz << 4))  & 0x0F0F0F0F0F0F0F0FL;
+        uz = (uz | (uz << 2))  & 0x3333333333333333L;
+        uz = (uz | (uz << 1))  & 0x5555555555555555L;
+        return ux | (uz << 1);
+    }
+
+    /** Higher epoch first (post-teleport destination), then ascending 2D Morton code. */
+    static int comparePriority(long epochA, int oxA, int ozA,
+                               long epochB, int oxB, int ozB,
+                               boolean mortonOrder) {
+        int ec = Long.compare(epochB, epochA);
+        if (ec != 0) {
+            return ec;
+        }
+        if (!mortonOrder) {
+            return 0;
+        }
+        return Long.compare(morton2D(oxA >> 4, ozA >> 4), morton2D(oxB >> 4, ozB >> 4));
+    }
+
     /** Mean achieved batch size (chunks per dispatch), or 0 when nothing dispatched. */
     public double meanBatchSize() {
         long d = dispatchCount.get();
@@ -471,6 +565,12 @@ public final class GpuChunkBatcher implements AutoCloseable {
                             + "DISTINCT={} -> {}% of the corner kernel is duplicate work "
                             + "(shared cell columns between chunks that landed in the same batch).",
                     drainer.getName(), when, ct, cu, String.format("%.1f", 100.0 * (ct - cu) / ct));
+        }
+        if (MORTON_ORDER || epochBumps.get() > 0L || epochStaleDropped.get() > 0L) {
+            LOGGER.info("[SuperChunk-GPU] [batch] order/epoch '{}' ({}): mortonOrder={}, mortonBatchesSorted={}, "
+                            + "dropStaleEpoch={}, epochBumps={}, epochStaleDropped={}.",
+                    drainer.getName(), when, MORTON_ORDER, mortonBatchesSorted.get(),
+                    DROP_STALE_EPOCH, epochBumps.get(), epochStaleDropped.get());
         }
         LOGGER.info("[SuperChunk-GPU] [batch] achieved batch-size distribution '{}' ({}): "
                         + "[1]={} [2-4]={} [5-8]={} [9-16]={} [17-32]={} [33-64]={} [65+]={} dispatches.",
@@ -697,9 +797,52 @@ public final class GpuChunkBatcher implements AutoCloseable {
             ArrayDeque<Req> b = e.getValue();
             Long dl = deadlineNanos.get(key);
             boolean expired = forceAll || (dl != null && now >= dl);
-            // Each dispatchBatch removes >=1 element, so the bucket strictly shrinks.
-            while (!b.isEmpty() && (b.size() >= batchLimit || expired)) {
-                dispatchBatch(key, b);
+            if (!b.isEmpty() && (b.size() >= batchLimit || expired)) {
+                if (b.size() > 1 && (MORTON_ORDER || epochBumps.get() > 0L)) {
+                    final long curEpoch = epoch.get();
+                    sortScratch.clear();
+                    Req r;
+                    while ((r = b.poll()) != null) {
+                        if (r.future.isCancelled()) {
+                            continue;
+                        }
+                        if (DROP_STALE_EPOCH && r.epoch < curEpoch) {
+                            epochStaleDropped.incrementAndGet();
+                            failReq(r, r.future, new CancellationException("Stale pre-teleport epoch"));
+                            continue;
+                        }
+                        sortScratch.add(r);
+                    }
+                    if (sortScratch.size() > 1) {
+                        sortScratch.sort((a, c) -> comparePriority(
+                                a.epoch, a.ox, a.oz, c.epoch, c.ox, c.oz, MORTON_ORDER));
+                        mortonBatchesSorted.incrementAndGet();
+                    }
+                    int off = 0;
+                    int total = sortScratch.size();
+                    while (off < total && (total - off >= batchLimit || expired)) {
+                        int k = Math.min(batchLimit, total - off);
+                        dispatchSlice(key, sortScratch, off, k);
+                        off += k;
+                    }
+                    if (off < total) {
+                        long oldest = Long.MAX_VALUE;
+                        for (int i = off; i < total; i++) {
+                            Req rem = sortScratch.get(i);
+                            if (rem.submitNanos < oldest) {
+                                oldest = rem.submitNanos;
+                            }
+                            b.add(rem);
+                        }
+                        deadlineNanos.put(key, oldest + batchWindowNanos);
+                    }
+                    sortScratch.clear();
+                } else {
+                    // Single-element or Morton/epoch disabled fast path.
+                    while (!b.isEmpty() && (b.size() >= batchLimit || expired)) {
+                        dispatchBatch(key, b);
+                    }
+                }
             }
             if (b.isEmpty()) {
                 it.remove();
@@ -757,6 +900,21 @@ public final class GpuChunkBatcher implements AutoCloseable {
         colUnique.addAndGet(distinct);
     }
 
+    private void dispatchSlice(GeometryKey key, ArrayList<Req> src, int offset, int count) {
+        int K = 0;
+        for (int i = 0; i < count; i++) {
+            Req r = src.get(offset + i);
+            if (r.future.isCancelled()) {
+                continue;
+            }
+            liveScratch[K++] = r;
+        }
+        if (K == 0) {
+            return;
+        }
+        dispatchPrepared(key, K);
+    }
+
     private void dispatchBatch(GeometryKey key, ArrayDeque<Req> b) {
         int K = 0;
         while (K < batchLimit && !b.isEmpty()) {
@@ -769,6 +927,10 @@ public final class GpuChunkBatcher implements AutoCloseable {
         if (K == 0) {
             return; // only cancelled requests in this slice — no GPU work
         }
+        dispatchPrepared(key, K);
+    }
+
+    private void dispatchPrepared(GeometryKey key, int K) {
         // Program slot: the batch's target dispatcher (aux slot) or the primary.
         final GpuBatchDispatcher disp = key.target() != null ? key.target() : this.dispatcher;
         if (disp == null) {
@@ -1034,6 +1196,8 @@ public final class GpuChunkBatcher implements AutoCloseable {
          * duration of extra wait per request and idling the GPU during every window).
          */
         final long submitNanos;
+        /** Teleport epoch captured at submit time (for post-teleport prioritization / optional stale drop). */
+        final long epoch;
         /**
          * COMPACT-IDS: this chunk's 1-byte/block ids, written by the drainer BEFORE it
          * completes {@link #future} (completion is the happens-before edge for readers).
@@ -1041,12 +1205,7 @@ public final class GpuChunkBatcher implements AutoCloseable {
         volatile byte[] ids;
 
         Req(int ox, int oy, int oz, GeometryKey key, CompletableFuture<double[]> future,
-            CompactIds.ChunkAux aux) {
-            this(ox, oy, oz, key, future, aux, null);
-        }
-
-        Req(int ox, int oy, int oz, GeometryKey key, CompletableFuture<double[]> future,
-            CompactIds.ChunkAux aux, CompletableFuture<double[]> climFuture) {
+            CompactIds.ChunkAux aux, CompletableFuture<double[]> climFuture, long epoch) {
             this.ox = ox;
             this.oy = oy;
             this.oz = oz;
@@ -1055,6 +1214,7 @@ public final class GpuChunkBatcher implements AutoCloseable {
             this.aux = aux;
             this.climFuture = climFuture;
             this.submitNanos = System.nanoTime();
+            this.epoch = epoch;
         }
     }
 }
