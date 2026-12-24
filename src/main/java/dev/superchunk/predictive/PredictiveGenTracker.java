@@ -5,6 +5,7 @@ import dev.superchunk.com.ishland.c2me.notickvd.common.ChunkTicketManagerExtensi
 import dev.superchunk.com.ishland.c2me.notickvd.common.NoTickSystem;
 import dev.superchunk.config.PlayerLatency;
 import dev.superchunk.config.PredictiveGen;
+import dev.superchunk.gpu.dfc.GpuChunkBatcher;
 import it.unimi.dsi.fastutil.objects.Object2ReferenceMap;
 import it.unimi.dsi.fastutil.objects.Object2ReferenceOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
@@ -103,10 +104,14 @@ public final class PredictiveGenTracker {
 
             final double distSq = dx * dx + dz * dz;
             if (distSq > TELEPORT_DISTANCE_SQ) {
-                // Teleport/respawn: forget the motion history; the next interval retires any
-                // corridor because the EMA speed collapses below the threshold.
+                // Teleport/respawn: forget the motion history, immediately retire any active
+                // corridor tickets (instead of waiting until the next recompute interval),
+                // and advance the GPU batcher epoch so destination chunks jump ahead of
+                // queued pre-teleport work.
                 motion.emaVx = 0.0;
                 motion.emaVz = 0.0;
+                this.retireCorridor(player.getUUID(), motion);
+                GpuChunkBatcher.bumpSharedEpoch();
             } else {
                 motion.emaVx += EMA_ALPHA * (dx - motion.emaVx);
                 motion.emaVz += EMA_ALPHA * (dz - motion.emaVz);
