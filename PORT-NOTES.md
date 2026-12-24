@@ -1,6 +1,35 @@
 # NeoForge 1.21.1 → Forge 1.20.1 port notes
 
-## BYE PREGEN: WORLDGEN LIGHT SOURCES GAVE NO LIGHT (GitHub #49, 2026-12-11, latest) — same change as neo
+## SHORTCUTS THAT STOOD DOWN FOR NOTHING, AND COLUMN BIOME SEARCH (2026-12-21, latest) — same changes as neo
+
+- **Fabric API:** the Fabric biome API's `NoiseChunk` mixin (and End's Phantasm's and Endless Biomes' copies of it)
+  only carries a seed from the level's climate sampler to the chunk's, but turned the noise-fill shortcuts, GPU block
+  ids and the per-column climate values off. `MixinTargetScan` no longer counts those three mixins in `NoiseChunk`, as
+  long as `<init>` and `cachedClimateSampler` (`m_224359_` in production) are all they hook. Measured with Fabric API
+  0.92.6, radius 1024: noise fill 11.2 -> 4.7 ms of thread CPU per chunk, whole server 26.2 -> 18.5 ms.
+- **ModernFix:** `ModernFixCompat` also keeps `mixin.perf.worldgen_allocation` and `mixin.perf.optimize_surface_rules`
+  off. On this loader that changes nothing by default: ModernFix 5.24.4 has only the first and ships it off (no
+  stand-down before, same cost before and after). `Option.addModOverride` is found by name now: 5.24.4 and 5.27.8
+  declare it with a `boolean`, and the old lookup asked for an `Object`, so it would have failed whenever ModernFix's
+  plugin was constructed before ours.
+- **YUNG's API, Iron's Spells, Lithostitched** (`worldgen/FillMarks`): YUNG's API changes the fill only in chunks where
+  its two lists on the `Beardifier` are not empty, Iron's Spells only where it put an object on the `NoiseChunk`. The
+  noise-fill shortcuts, GPU block ids and the beardifier replica step aside in those chunks and stay on in the rest
+  (off: `-Dsuperchunk.worldgen.fillMarks=false`). Lithostitched's `BeardifierMixin` only edits the list of pieces the
+  beardifier is built from and no longer counts. YUNG's API 4.0.6 has no `NoiseChunk` mixin and calls its piece list
+  `getEnhancedRigidIterator`; both names are tried. Measured with YUNG's API, Better Nether Fortresses and Better
+  Jungle Temples, radius 1024: noise fill 12.5 -> 5.0 ms, whole server 27.9 -> 20.0 ms per chunk, no Overworld chunk
+  marked. Hashes equal over 2,809 chunks with YUNG's, Lithostitched and a datapack of dense structures (324 of 3,328
+  marked), CPU and GPU mode, and in the Nether. Iron's Spells was not tested on this loader (no copy at hand).
+- **Wildcard hooks:** `OverwriteStandDown` reads the game's method before it counts a `method = "*"` hook as a clash
+  (Sable on neo; the matcher is shared).
+- **Biome search by column** (`worldgen/ColumnBiomeSearch`): in a quart column only depth changes, so the overworld's
+  biome entries come down to four per column, one per depth range. Biome fill 577 -> 247 us per chunk, 8.22M live lookups equal to vanilla's.
+  Off: `-Dsuperchunk.worldgen.flatClimateSearch.columns=false`.
+- **Same world:** noise-fill and surface hashes, 2,809 chunks (radius 384), none differing between SuperChunk alone,
+  with ModernFix and with Fabric API; for the biome search 4,761 chunks (radius 512), on against off.
+
+## BYE PREGEN: WORLDGEN LIGHT SOURCES GAVE NO LIGHT (GitHub #49, 2026-12-11) — same change as neo
 
 - **What happened:** with Bye?Pregen!, light-emitting blocks placed while a chunk generates (lava, glow lichen,
   magma, torches, cave vines, amethyst) had no block light, not even in their own block, until a block update next

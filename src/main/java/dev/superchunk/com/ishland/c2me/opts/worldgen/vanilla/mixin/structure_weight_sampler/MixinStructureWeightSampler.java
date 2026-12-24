@@ -430,6 +430,21 @@ public abstract class MixinStructureWeightSampler implements dev.superchunk.gpu.
     @Unique
     private static byte superchunk$hooks;
 
+    /** {@link dev.superchunk.worldgen.FillMarks}: another mod's code has to run in this beardifier. */
+    @Unique
+    private byte superchunk$fillMark;
+
+    @Unique
+    private boolean superchunk$marked() {
+        byte mark = this.superchunk$fillMark;
+        if (mark == dev.superchunk.worldgen.FillMarks.UNKNOWN) {
+            mark = dev.superchunk.worldgen.FillMarks.marked((Beardifier) (Object) this)
+                    ? dev.superchunk.worldgen.FillMarks.MARKED : dev.superchunk.worldgen.FillMarks.UNMARKED;
+            this.superchunk$fillMark = mark;
+        }
+        return mark == dev.superchunk.worldgen.FillMarks.MARKED;
+    }
+
     @Unique
     private static boolean superchunk$unhooked() {
         byte state = superchunk$hooks;
@@ -456,7 +471,7 @@ public abstract class MixinStructureWeightSampler implements dev.superchunk.gpu.
      */
     @WrapMethod(method = "compute")
     private double superchunk$compute(DensityFunction.FunctionContext pos, Operation<Double> original) {
-        if (!superchunk$unhooked()) {
+        if (!superchunk$unhooked() || superchunk$marked()) {
             return original.call(pos);
         }
         if (this.c2me$pieceArray == null || this.c2me$junctionArray == null) {

@@ -5,6 +5,9 @@ import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AnnotationNode;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldInsnNode;
+import org.objectweb.asm.tree.MethodInsnNode;
+import org.objectweb.asm.tree.TypeInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 
 import java.io.InputStream;
@@ -54,6 +57,7 @@ public final class OverwriteStandDownTest {
 
     public static void main(String[] args) throws Exception {
         rules();
+        wildcards();
         int[] counts = classification();
         System.out.println("OverwriteStandDownTest: matching rules hold; " + counts[0] + " registered mixins, "
                 + counts[1] + " replace a method (" + counts[2] + " give way, " + counts[3] + " stay), "
@@ -61,6 +65,52 @@ public final class OverwriteStandDownTest {
     }
 
     // ---- part one: the matching rules ----
+
+    /** Sable's hook in ChunkMap: {@code method = "*"} on one call. Only a replaced method that had the call matters. */
+    private static void wildcards() {
+        UnaryOperator<String> same = UnaryOperator.identity();
+        String ticking = "Lnet/minecraft/server/level/ChunkMap$DistanceManager;inEntityTickingRange(J)Z";
+        MethodNode getPlayers = method("getPlayers", "(J)V");
+        getPlayers.instructions.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "net/minecraft/x/PlayerMap", "getAllPlayers", "()V"));
+        getPlayers.instructions.add(new FieldInsnNode(Opcodes.GETFIELD, "net/minecraft/x/ChunkMap", "level", "Lnet/minecraft/x/Level;"));
+        getPlayers.instructions.add(new TypeInsnNode(Opcodes.NEW, "net/minecraft/x/Pos"));
+        MethodNode tick = method("tick", "()V");
+        tick.instructions.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "net/minecraft/server/level/ChunkMap$DistanceManager", "inEntityTickingRange", "(J)Z"));
+        ClassNode target = new ClassNode();
+        target.name = "net/minecraft/x/ChunkMap";
+        target.methods.addAll(List.of(getPlayers, tick));
+        Set<String> without = Set.of("getPlayers(J)V"), with = Set.of("getPlayers(J)V", "tick()V");
+
+        ClassNode sable = foreign(handler(site(WRAP_OPERATION, "*", "INVOKE", ticking)));
+        check(OverwriteStandDown.clash(without, sable, same, target) == null, "a wildcard hook on a call the replaced method never made");
+        String clash = OverwriteStandDown.clash(with, sable, same, target);
+        check(clash != null && clash.contains("tick"), "a wildcard hook on a call a replaced method made: " + clash);
+        check(OverwriteStandDown.clash(without, sable, same, null) != null, "without the class at hand a wildcard names every method");
+        // the same hook naming the method outright is refused by Mixin wherever its call is
+        check(OverwriteStandDown.clash(without, foreign(handler(site(WRAP_OPERATION, "getPlayers", "INVOKE", ticking))), same, target) != null,
+                "a named method no longer counts");
+        String[][] sites = {{"INVOKE", "Lnet/minecraft/x/PlayerMap;getAllPlayers()V"}, {"INVOKE_ASSIGN", "getAllPlayers"},
+                {"FIELD", "Lnet/minecraft/x/ChunkMap;level:Lnet/minecraft/x/Level;"}, {"NEW", "net/minecraft/x/Pos"},
+                {"NEW", "()Lnet/minecraft/x/Pos;"}, {"INVOKE", "Lnet/minecraft/x/PlayerMap;*"}, {"INVOKE", "/getAll.*/"},
+                {"CONSTANT", "x"}, {"MIXINEXTRAS:EXPRESSION", "x"}};
+        for (String[] site : sites) {
+            check(OverwriteStandDown.clash(without, foreign(handler(site(REDIRECT, "*", site[0], site[1]))), same, target) != null,
+                    "a wildcard hook that can be in the replaced method: " + site[0] + ' ' + site[1]);
+        }
+        String[][] elsewhere = {{"INVOKE", "getAllPlayers(I)V"}, {"INVOKE", "getPlayer"}, {"FIELD", "Lnet/minecraft/x/ChunkMap;level:I"},
+                {"FIELD", "getAllPlayers"}, {"NEW", "net/minecraft/x/Other"}};
+        for (String[] site : elsewhere) {
+            String wrong = OverwriteStandDown.clash(without, foreign(handler(site(REDIRECT, "*", site[0], site[1]))), same, target);
+            check(wrong == null, "a wildcard hook on something the method lacks: " + site[0] + ' ' + site[1] + ": " + wrong);
+        }
+        check(OverwriteStandDown.clash(without, foreign(handler(injector(REDIRECT, "*", at("INVOKE", -1)))), same, target) != null,
+                "a wildcard hook without a target");
+        check(OverwriteStandDown.clash(without, foreign(handler(injector(MODIFY_CONSTANT, "*"))), same, target) != null, "a wildcard hook without an @At");
+        // names as the reference map gives them
+        UnaryOperator<String> refmap = s -> s.equals("written") ? "Lnet/minecraft/x/PlayerMap;getAllPlayers()V" : s;
+        check(OverwriteStandDown.clash(without, foreign(handler(site(REDIRECT, "*", "INVOKE", "written"))), refmap, target) != null,
+                "a wildcard hook's target is resolved by the reference map");
+    }
 
     private static void rules() {
         Set<String> replaced = new HashSet<>(List.of("getValue(DDD)D", "wrap(D)D"));
@@ -401,11 +451,11 @@ public final class OverwriteStandDownTest {
     }
 
     private static void clash(Set<String> replaced, ClassNode foreign, UnaryOperator<String> remap, String what) {
-        check(OverwriteStandDown.clash(replaced, foreign, remap) != null, "missed a clash: " + what);
+        check(OverwriteStandDown.clash(replaced, foreign, remap, null) != null, "missed a clash: " + what);
     }
 
     private static void noClash(Set<String> replaced, ClassNode foreign, UnaryOperator<String> remap, String what) {
-        String clash = OverwriteStandDown.clash(replaced, foreign, remap);
+        String clash = OverwriteStandDown.clash(replaced, foreign, remap, null);
         check(clash == null, "reported a clash for " + what + ": " + clash);
     }
 

@@ -12,6 +12,7 @@ import org.objectweb.asm.tree.MethodNode;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Records, per target class and per target method, whether a mixin outside SuperChunk changes it.
@@ -35,6 +36,9 @@ import java.util.Map;
  * MixinExtras {@code @WrapMethod} handler wraps it (that stage runs after this scan, so it is
  * matched by its handler's name and descriptor instead).
  *
+ * <p>The mixins in {@link #KNOWN} were read and do not count, as long as they do only what is listed
+ * there.
+ *
  * <p>Results are kept in system properties rather than a static field so they are visible
  * whichever class loader loaded the plugin and the game code. Forge coremods and other
  * non-Mixin transformers are not visible to this check.
@@ -45,6 +49,55 @@ public final class MixinTargetScan {
     private static final String PROPERTY = "superchunk.internal.mixinScan.";
     private static final String OURS = "dev.superchunk.";
 
+    private static final String NOISE_CHUNK = "net.minecraft.world.level.levelgen.NoiseChunk";
+    private static final String BEARDIFIER = "net.minecraft.world.level.levelgen.Beardifier";
+
+    /**
+     * What a mixin that does not count was read to do: the methods its {@code @Inject} handlers are
+     * called from, and the methods it adds. A version that hooks or adds anything else counts again.
+     * {@code marks}: it does change the noise fill, but only in chunks it marks, which
+     * {@link dev.superchunk.worldgen.FillMarks} reads.
+     */
+    private record Known(Set<String> hooks, Set<String> adds, boolean marks) {
+    }
+
+    /**
+     * The Fabric biome API's {@code NoiseChunk} mixin and two mods' copies of it. At the end of the
+     * constructor they read a seed off the level's climate sampler into a field of their own; when
+     * {@code cachedClimateSampler} returns they put it on the new sampler, for their End biomes.
+     * Neither the block fill nor the climate values read it. Counting them turned the noise-fill
+     * shortcuts and the per-column climate reuse off in every pack with the Fabric API.
+     */
+    private static final Known SEED_COPIER = new Known(Set.of("<init>", "cachedClimateSampler", "m_224359_"), Set.of(), false);
+
+    /**
+     * Iron's Spells and Lithostitched give some structure pieces another terrain adjustment while
+     * {@code Beardifier.forStructuresInChunk} collects them. That is input to the beardifier, which
+     * SuperChunk reads like any other piece, not code that has to run per block.
+     */
+    private static final Known PIECE_LIST = new Known(Set.of("lambda$forStructuresInChunk$2", "m_223930_"), Set.of(), false);
+
+    /** By target class, then by mixin. */
+    private static final Map<String, Map<String, Known>> KNOWN = Map.of(
+            NOISE_CHUNK, Map.of(
+                    "net.fabricmc.fabric.mixin.biome.ChunkNoiseSamplerMixin", SEED_COPIER,
+                    "net.lyof.phantasm.mixin.ChunkNoiseSamplerMixin", SEED_COPIER,
+                    "net.mcreator.endlessbiomes.mixins.ChunkNoiseSamplerMixin", SEED_COPIER,
+                    "com.yungnickyoung.minecraft.yungsapi.mixin.NoiseChunkMixin", new Known(
+                            Set.of("<init>", "getInterpolatedState", "m_209247_"),
+                            Set.of("getOrCreateAquiferOverrideMask", "lambda$yungsapi_dontFillMarkedPositions$0"), true),
+                    "io.redspace.ironsspellbooks.mixin.NoiseChunkMixin", new Known(
+                            Set.of("<init>", "getInterpolatedState", "m_209247_"),
+                            Set.of("irons_spellbooks$getAquifierStatus", "irons_spellbooks$setAquifierStatus"), true)),
+            BEARDIFIER, Map.of(
+                    "com.yungnickyoung.minecraft.yungsapi.mixin.BeardifierMixin", new Known(
+                            Set.of("forStructuresInChunk", "compute", "m_223937_", "m_207386_"),
+                            Set.of("getEnhancedPieceIterator", "setEnhancedPieceIterator", "getEnhancedRigidIterator",
+                                    "setEnhancedRigidIterator", "getEnhancedJunctionIterator",
+                                    "setEnhancedJunctionIterator", "getNoiseChunk", "setNoiseChunk"), true),
+                    "io.redspace.ironsspellbooks.mixin.BeardifierMixin", PIECE_LIST,
+                    "dev.worldgen.lithostitched.mixin.common.BeardifierMixin", PIECE_LIST));
+
     private MixinTargetScan() {
     }
 
@@ -53,7 +106,6 @@ public final class MixinTargetScan {
         final String className = targetClassName.replace('/', '.');
         // name+desc of every foreign merged method that can change behaviour -> its mixin
         final Map<String, String> foreign = new HashMap<>();
-        String classForeign = null;
         for (MethodNode method : target.methods) {
             String mixin = foreignMixin(method.visibleAnnotations);
             if (mixin == null) {
@@ -61,9 +113,23 @@ public final class MixinTargetScan {
             }
             if (mixin != null && !exposesOnly(method)) {
                 foreign.put(method.name + method.desc, mixin);
-                if (classForeign == null) {
-                    classForeign = mixin;
+            }
+        }
+        final StringBuilder marks = new StringBuilder();
+        KNOWN.getOrDefault(className, Map.of()).forEach((mixin, known) -> {
+            if (foreign.containsValue(mixin) && doesOnly(known, target, foreign, mixin)) {
+                foreign.values().removeIf(mixin::equals);
+                if (known.marks()) {
+                    marks.append(mixin).append(' ');
                 }
+            }
+        });
+        System.setProperty(PROPERTY + "marks." + className, marks.toString());
+        String classForeign = null;
+        for (MethodNode method : target.methods) {
+            classForeign = foreign.get(method.name + method.desc);
+            if (classForeign != null) {
+                break;
             }
         }
         System.setProperty(PROPERTY + className, classForeign == null ? "" : classForeign);
@@ -75,13 +141,7 @@ public final class MixinTargetScan {
             if (hook == null) {
                 hook = firstForeignCall(method, target.name, foreign);
             }
-            // A MixinExtras @WrapMethod moves the original body (with every injection) into
-            // "<name>$mixinextras$wrapped$<n>": report it under the method's own name.
-            String name = method.name;
-            int wrapped = name.indexOf("$mixinextras$wrapped$");
-            if (wrapped > 0) {
-                name = name.substring(0, wrapped);
-            }
+            String name = ownName(method);
             if (hook != null && System.getProperty(PROPERTY + className + "#" + name) == null) {
                 System.setProperty(PROPERTY + className + "#" + name, hook);
             }
@@ -102,6 +162,37 @@ public final class MixinTargetScan {
         }
     }
 
+    /** Whether everything {@code mixin} left in the class is what {@code known} says. */
+    private static boolean doesOnly(Known known, ClassNode target, Map<String, String> foreign, String mixin) {
+        final Map<String, String> own = new HashMap<>(foreign);
+        own.values().removeIf(other -> !mixin.equals(other));
+        for (MethodNode method : target.methods) {
+            if (own.containsKey(method.name + method.desc)) {
+                if (!method.name.startsWith("handler$") && !known.adds().contains(addedName(method.name))) {
+                    return false; // an @Overwrite, a new method, or another kind of injector
+                }
+            } else if (firstForeignCall(method, target.name, own) != null && !known.hooks().contains(ownName(method))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** A mixin's lambda under the name it had there: Mixin merges it as {@code md<session>$[<mod>$]<name>$<n>}. */
+    private static String addedName(String name) {
+        int lambda = name.startsWith("md") ? name.indexOf("$lambda$") : -1;
+        return lambda > 0 ? name.substring(lambda + 1, name.lastIndexOf('$')) : name;
+    }
+
+    /**
+     * The method's own name: a MixinExtras {@code @WrapMethod} moves the original body (with every
+     * injection) into {@code <name>$mixinextras$wrapped$<n>}.
+     */
+    private static String ownName(MethodNode method) {
+        int wrapped = method.name.indexOf("$mixinextras$wrapped$");
+        return wrapped > 0 ? method.name.substring(0, wrapped) : method.name;
+    }
+
     /**
      * {@code null} when the class was scanned and only SuperChunk's mixins (or other mods'
      * read-only accessors) were merged into it; otherwise the first foreign mixin found, or a
@@ -113,6 +204,15 @@ public final class MixinTargetScan {
             return "<" + className + " was not scanned>";
         }
         return recorded.isEmpty() ? null : recorded;
+    }
+
+    /**
+     * The mixins in {@code className} that change the noise fill in marked chunks only, separated by
+     * spaces: they are not reported as foreign. {@code null} when the class was not scanned yet. See
+     * {@link dev.superchunk.worldgen.FillMarks}.
+     */
+    public static String fillMarks(String className) {
+        return System.getProperty(PROPERTY + "marks." + className);
     }
 
     /** The first foreign mixin among {@code classNames}, or {@code null} if all are clean. */

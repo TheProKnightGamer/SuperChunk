@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.LongAdder;
  * under the same load.
  *
  * <p>{@code -Dsuperchunk.debug.stageAb=<switch>[,<switch>...]} names the switches (and
- * {@code -Dsuperchunk.debug.stageAb.stage=fill|features} the stage that is timed); each is a
+ * {@code -Dsuperchunk.debug.stageAb.stage=fill|features|biomes} the stage that is timed); each is a
  * constant here, read where the switch is tested ({@code StageAb.X && StageAb.off()}), so with the
  * property unset the JIT folds every test away. A report line is logged every 16,384 timed chunks:
  * count and mean CPU per chunk for each half, split by the stage's tag (for the fill: chunks with
@@ -37,7 +37,10 @@ public final class StageAb {
     /** {@code -Dsuperchunk.debug.stageAb.stage=features} times chunk decoration instead of the noise fill. */
     public static final boolean FEATURES = ENABLED
             && "features".equalsIgnoreCase(System.getProperty("superchunk.debug.stageAb.stage", "fill"));
-    public static final boolean FILL = ENABLED && !FEATURES;
+    /** {@code -Dsuperchunk.debug.stageAb.stage=biomes} times {@code ChunkAccess.fillBiomesFromNoise}. */
+    public static final boolean BIOMES = ENABLED
+            && "biomes".equalsIgnoreCase(System.getProperty("superchunk.debug.stageAb.stage", "fill"));
+    public static final boolean FILL = ENABLED && !FEATURES && !BIOMES;
 
     /** The whole-cell fill ({@code WholeCells}). */
     public static final boolean WHOLE_CELLS = OFF.contains("wholeCells");
@@ -49,6 +52,8 @@ public final class StageAb {
     public static final boolean DECORATION_BIOMES = OFF.contains("decorationBiomes");
     /** Palette resizes by distinct id ({@code MixinPalettedContainerDataCopy}). */
     public static final boolean PALETTE_COPY = OFF.contains("paletteCopy");
+    /** Biome lookups by column ({@code ColumnBiomeSearch}). */
+    public static final boolean COLUMN_BIOMES = OFF.contains("columnBiomes");
 
     private static final Logger LOGGER = LoggerFactory.getLogger("SuperChunk-StageAb");
     private static final ThreadMXBean THREADS = ManagementFactory.getThreadMXBean();

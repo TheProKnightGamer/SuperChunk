@@ -320,6 +320,8 @@ sourceSets.test.runtimeClasspath += sourceSets.main.compileClasspath
     biomeFiddleCacheRegressionTest: 'dev.superchunk.worldgen.BiomeFiddleCacheTest',
     configDocsRegressionTest: 'dev.superchunk.config.SuperChunkConfigDocsTest',
     mixinTargetScanRegressionTest: 'dev.superchunk.MixinTargetScanTest',
+    modernFixCompatRegressionTest: 'dev.superchunk.compat.ModernFixCompatTest',
+    fillMarksRegressionTest: 'dev.superchunk.worldgen.FillMarksTest',
     skeinCompatRegressionTest: 'dev.superchunk.compat.SkeinCompatTest',
     mixinSquaredBridgeRegressionTest: 'dev.superchunk.compat.MixinSquaredBridgeTest',
     foreignCodeRegressionTest: 'dev.superchunk.compat.ForeignCodeTest',

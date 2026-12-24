@@ -25,6 +25,28 @@ public final class FlatClimateIndexTest {
             FlatClimateIndex flat = FlatClimateIndex.build(list);
             check(flat != null, "vanilla preset " + entry.getKey() + " must be indexable: " + FlatClimateIndex.lastRefusal());
             exercise(list, flat, random, list.values());
+            exerciseColumns(list, flat, random, list.values());
+            exerciseLikeColumns(list, flat, random);
+            boolean overworld = entry.getKey() == MultiNoiseBiomeSourceParameterList.Preset.OVERWORLD;
+            check((flat.columns() != null) == (overworld && ColumnBiomeSearch.ENABLED), "column search for " + entry.getKey());
+            check(flat.columns() == null || flat.columns().depthRanges() == 4, "the overworld's depth ranges");
+        }
+        // Trees made of ties: coarse coordinates, few depth ranges, repeated points.
+        for (int ranges : new int[] {1, 2, 5, 16, 17}) {
+            for (int size : new int[] {70, 400, 3_000}) {
+                List<Pair<Climate.ParameterPoint, Object>> values = new ArrayList<>();
+                for (int i = 0; i < size; i++) {
+                    Climate.ParameterPoint point = i > 0 && random.nextInt(4) == 0
+                            ? values.get(random.nextInt(i)).getFirst() : coarsePoint(random, i % ranges);
+                    values.add(Pair.of(point, "v" + i));
+                }
+                Climate.ParameterList<Object> list = new Climate.ParameterList<>(values);
+                FlatClimateIndex flat = FlatClimateIndex.build(list);
+                check(flat != null, "coarse list of " + size + " must be indexable");
+                check((flat.columns() != null) == (ranges <= 16 && ColumnBiomeSearch.ENABLED),
+                        "column search with " + ranges + " depth ranges, " + size + " leaves");
+                exerciseColumns(list, flat, random, values);
+            }
         }
         // Synthetic shapes: a single-leaf root, one-level roots, duplicate points (exact ties),
         // and enough entries for several levels.
@@ -117,6 +139,69 @@ public final class FlatClimateIndexTest {
         }
     }
 
+    /** Lookups down columns in biome-fill order (section, x, y, z), so that only depth changes within a column. */
+    private static void exerciseColumns(Climate.ParameterList<Object> list, FlatClimateIndex flat, Random random,
+                                        List<Pair<Climate.ParameterPoint, Object>> values) {
+        long[][] columns = new long[16][5];
+        for (int chunk = 0; chunk < 120; chunk++) {
+            if (chunk % 7 == 0) {
+                flat.setWarmStart(null);
+            }
+            long[] base = new long[5];
+            for (int d = 0; d < 5; d++) base[d] = r(random, 12_000);
+            for (long[] column : columns) {
+                if (chunk % 3 == 0) { // on the borders of regions, where distances tie
+                    Climate.ParameterPoint a = values.get(random.nextInt(values.size())).getFirst();
+                    List<Climate.Parameter> space = List.of(a.temperature(), a.humidity(), a.continentalness(),
+                            a.erosion(), a.weirdness());
+                    for (int d = 0; d < 5; d++) column[d] = random.nextBoolean() ? space.get(d).min() : space.get(d).max();
+                } else {
+                    int drift = chunk % 3 == 1 ? 60 : 900;
+                    for (int d = 0; d < 5; d++) column[d] = base[d] + random.nextInt(2 * drift + 1) - drift;
+                }
+            }
+            long top = 12_000 + random.nextInt(6_000);
+            long step = chunk % 2 == 0 ? 500 : 312; // 500: on the ranges' own bounds
+            top -= chunk % 2 == 0 ? top % 500 : 0;
+            for (int section = 0; section < 24; section++) {
+                for (int i = 0; i < 64; i++) {
+                    long[] c = columns[(i >> 4) << 2 | i & 3];
+                    compare(list, flat, new Climate.TargetPoint(c[0], c[1], c[2], c[3],
+                            top - step * (section * 4 + (i >> 2 & 3)), c[4]));
+                }
+            }
+        }
+    }
+
+    /**
+     * Columns that differ in one value only, more of them than the search keeps, so many share a set: each must be
+     * told from the others by that value.
+     */
+    private static void exerciseLikeColumns(Climate.ParameterList<Object> list, FlatClimateIndex flat, Random random) {
+        for (int round = 0; round < 12; round++) {
+            long[] same = new long[5];
+            for (int d = 0; d < 5; d++) same[d] = r(random, 9_000);
+            for (int differs = 0; differs < 5; differs++) {
+                long[] c = same.clone();
+                for (int lookup = 0; lookup < 6_000; lookup++) {
+                    c[differs] = same[differs] + (random.nextInt(150) - 75) * 150L;
+                    compare(list, flat, new Climate.TargetPoint(c[0], c[1], c[2], c[3], r(random, 12_000), c[4]));
+                }
+            }
+        }
+    }
+
+    private static Climate.ParameterPoint coarsePoint(Random random, int depthRange) {
+        long low = depthRange * 1_000L - 4_000L;
+        return new Climate.ParameterPoint(coarse(random), coarse(random), coarse(random), coarse(random),
+                new Climate.Parameter(low, low + depthRange % 3 * 2_000L), coarse(random), random.nextInt(2) * 1_000L);
+    }
+
+    private static Climate.Parameter coarse(Random random) {
+        long a = random.nextInt(5) * 5_000L - 10_000L, b = random.nextInt(5) * 5_000L - 10_000L;
+        return new Climate.Parameter(Math.min(a, b), Math.max(a, b));
+    }
+
     private static void compare(Climate.ParameterList<Object> list, FlatClimateIndex flat, Climate.TargetPoint target) {
         Object warm = flat.warmStart();
         Object flatValue = flat.search(target);
@@ -149,7 +234,39 @@ public final class FlatClimateIndexTest {
             System.out.printf("round %d: vanilla %.1f ns/lookup, flat %.1f ns/lookup (%.2fx)%n", round,
                     (b - a) / (double) n, (c - b) / (double) n, (b - a) / (double) (c - b));
         }
+        Climate.TargetPoint[] fill = fillTrace(random, 260);
+        for (int round = 0; round < 8; round++) {
+            long a = System.nanoTime();
+            for (Climate.TargetPoint target : fill) sink += list.findValue(target).hashCode();
+            long b = System.nanoTime();
+            for (Climate.TargetPoint target : fill) sink += flat.search(target).hashCode();
+            long c = System.nanoTime();
+            System.out.printf("biome fill order, round %d: vanilla %.1f ns/lookup, flat %.1f ns/lookup (%.2fx)%n", round,
+                    (b - a) / (double) fill.length, (c - b) / (double) fill.length, (b - a) / (double) (c - b));
+        }
         System.out.println("sink " + sink);
+    }
+
+    /** The lookups of whole chunks: 16 columns of 96, neighbours alike, in biome-fill order. */
+    private static Climate.TargetPoint[] fillTrace(Random random, int chunks) {
+        Climate.TargetPoint[] out = new Climate.TargetPoint[chunks * 1536];
+        double[] at = new double[5];
+        long[][] columns = new long[16][5];
+        int n = 0;
+        for (int chunk = 0; chunk < chunks; chunk++) {
+            for (int d = 0; d < 5; d++) {
+                at[d] = chunk % 40 == 0 ? random.nextGaussian() * 4_500 : at[d] + random.nextGaussian() * 200;
+            }
+            for (long[] column : columns) for (int d = 0; d < 5; d++) column[d] = (long) (at[d] + random.nextGaussian() * 80);
+            for (int section = 0; section < 24; section++) {
+                for (int i = 0; i < 64; i++) {
+                    long[] c = columns[(i >> 4) << 2 | i & 3];
+                    out[n++] = new Climate.TargetPoint(c[0], c[1], c[2], c[3],
+                            (long) (15_000 - 312.5 * (section * 4 + (i >> 2 & 3))), c[4]);
+                }
+            }
+        }
+        return out;
     }
 
     private static Climate.ParameterPoint randomPoint(Random random) {
