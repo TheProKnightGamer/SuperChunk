@@ -331,7 +331,9 @@ sourceSets.test.runtimeClasspath += sourceSets.main.compileClasspath
     overwriteStandDownRegressionTest: 'dev.superchunk.OverwriteStandDownTest',
     tallWorldKeysRegressionTest: 'dev.superchunk.worldgen.TallWorldKeysTest',
     fabricBiomeSeedRegressionTest: 'dev.superchunk.compat.FabricBiomeSeedTest',
-    mortonEpochRegressionTest: 'dev.superchunk.gpu.dfc.GpuChunkBatcherMortonEpochTest'
+    mortonEpochRegressionTest: 'dev.superchunk.gpu.dfc.GpuChunkBatcherMortonEpochTest',
+    surfaceRuleNormalizerRegressionTest: 'dev.superchunk.worldgen.SurfaceRuleNormalizerTest',
+    depthHoistedPlanRegressionTest: 'dev.superchunk.worldgen.DepthHoistedPlanTest'
 ].each { taskName, testMain ->
     def regression = tasks.register(taskName, JavaExec) {
         group = 'verification'

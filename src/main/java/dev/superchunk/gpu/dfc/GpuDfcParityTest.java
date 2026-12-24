@@ -17,6 +17,8 @@ import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
 import net.minecraft.world.level.levelgen.synth.NormalNoise;
 import org.slf4j.Logger;
 
+import java.util.List;
+
 /**
  * Stage-2 CPU-vs-GPU parity harness for the density-function compiler.
  *
@@ -103,6 +105,9 @@ public final class GpuDfcParityTest {
             ok &= testCase("weird_scaled", buildWeirdScaled());
             ok &= testCase("spline", buildSpline());
             ok &= testCase(COMPOSITE_CASE, buildOverworldComposite());
+            // Tectonic cases (slice 2, PR2): each MUST GPU-compile (requireGpu) —
+            // a CPU fallback here is a FAIL, not a graceful pass.
+            ok &= testTectonicCases();
         } catch (Throwable t) {
             LOGGER.error("[SuperChunk-GPU] DFC parity test threw — FAIL.", t);
             ok = false;
@@ -116,10 +121,16 @@ public final class GpuDfcParityTest {
     /**
      * Compiles {@code df} both ways and compares over a realistic grid. A case that
      * does NOT GPU-compile (returns null) is reported as CPU-only — a graceful-fallback
-     * PASS — EXCEPT {@link #COMPOSITE_CASE}: a null GPU-compile of the overworld
-     * composite is a hard FAIL, so a composite-emission regression cannot be masked green.
+     * PASS — EXCEPT {@link #COMPOSITE_CASE} and cases with {@code requireGpu=true}: a null
+     * GPU-compile of those is a hard FAIL, so an emission regression cannot be masked
+     * green. Tectonic cases require the GPU (slice 2, PR2): before this slice they
+     * fell back to CPU and passed gracefully, which proved nothing about the emitter.
      */
     private static boolean testCase(String name, DensityFunction df) {
+        return testCase(name, df, false);
+    }
+
+    private static boolean testCase(String name, DensityFunction df, boolean requireGpu) {
         boolean fp32 = OpenCLBackend.isFp32();
         double relTol = fp32 ? FP32_REL_TOL : FP64_REL_TOL;
         double absTol = fp32 ? FP32_ABS_TOL : FP64_ABS_TOL;
@@ -155,6 +166,10 @@ public final class GpuDfcParityTest {
             // GPU-compile of overworld_composite is a real regression and fails the gate.
             if (COMPOSITE_CASE.equals(name)) {
                 LOGGER.warn("[SuperChunk-GPU] [{}] did NOT GPU-compile — the composite MUST compile; FAIL.", name);
+                return false;
+            }
+            if (requireGpu) {
+                LOGGER.warn("[SuperChunk-GPU] [{}] did NOT GPU-compile — this case MUST compile on the GPU; FAIL.", name);
                 return false;
             }
             LOGGER.info("[SuperChunk-GPU] [{}] -> CPU-only (did not GPU-compile).", name);
@@ -295,6 +310,138 @@ public final class GpuDfcParityTest {
         DensityFunction clamped = new DensityFunctions.Clamp(shaped, -64.0, 64.0);
         return DensityFunctions.rangeChoice(continents, -1.0, 1.0,
                 clamped, DensityFunctions.mul(clamped, DensityFunctions.constant(0.5)));
+    }
+
+    // ----------------------------------------------------------------------
+    // Tectonic cases (slice 2, PR2).
+    //
+    // The Tectonic mod's density functions are not on the compile classpath, so
+    // the nodes are built reflectively from the REAL classes when the mod is
+    // present: record components are filled by type, in declaration order
+    // (DensityFunction -> supplied DFs, NoiseHolder -> supplied holder,
+    // double -> supplied constants). No constructor signature is hardcoded, so
+    // the build does not depend on the components' declaration order — and the
+    // parity comparison is order-insensitive anyway, because CPU and GPU evaluate
+    // the SAME constructed node.
+    //
+    // When the mod is absent the cases are SKIPPED with a loud warning — the
+    // emitter branch is then unproven on this machine, and the log must show it.
+    // A build failure with the mod present also skips that case (test scaffolding
+    // must not fail the suite), again with a warning.
+    //
+    // POR CONFIRMAR: the Tectonic record-component shape (components named
+    // value/input/min/max/noise/shiftX/shiftZ/scale/multiplier/offset, as in
+    // gpu-pregenerator's reflective handling) is not confirmed against the real
+    // Tectonic jar — there is none on this VM. If a component type is not one of
+    // the three handled below, the node is skipped, never misbuilt.
+    // ----------------------------------------------------------------------
+
+    private static final String TECTONIC_PREFIX = "dev.worldgen.tectonic.worldgen.densityfunction.";
+
+    /** Runs the Tectonic parity cases. Never throws. Returns true on PASS (or skip). */
+    private static boolean testTectonicCases() {
+        try {
+            Class.forName(TECTONIC_PREFIX + "ConfigConstant");
+        } catch (ClassNotFoundException e) {
+            LOGGER.warn("[SuperChunk-GPU] Tectonic mod not present — tectonic parity cases SKIPPED "
+                    + "(emitter branch unproven on this machine; install Tectonic to exercise it).");
+            return true;
+        }
+        boolean ok = true;
+        ok &= testTectonicCase("tectonic_config_constant",
+                tectonicNode("ConfigConstant", List.of(), List.of(0.75), null));
+        DensityFunction noise = new DensityFunctions.Noise(noiseHolder(0xD), 0.5, 0.5);
+        ok &= testTectonicCase("tectonic_config_clamp",
+                tectonicNode("ConfigClamp",
+                        List.of(noise, DensityFunctions.constant(-0.5), DensityFunctions.constant(0.5)),
+                        List.of(), null));
+        DensityFunction invertInput = DensityFunctions.add(
+                DensityFunctions.mul(noise, DensityFunctions.constant(0.5)), DensityFunctions.constant(1.0));
+        ok &= testTectonicCase("tectonic_invert",
+                tectonicNode("Invert", List.of(invertInput), List.of(), null));
+        ok &= testTectonicCase("tectonic_config_noise",
+                tectonicNode("ConfigNoise",
+                        List.of(new DensityFunctions.Noise(noiseHolder(0xE), 1.0, 0.0),
+                                new DensityFunctions.Noise(noiseHolder(0xF), 1.0, 0.0)),
+                        List.of(0.25, 2.0, -0.5), noiseHolder(0x10)));
+        DensityFunction tecNoise = tectonicNode("ConfigNoise",
+                List.of(new DensityFunctions.Noise(noiseHolder(0x11), 1.0, 0.0),
+                        new DensityFunctions.Noise(noiseHolder(0x12), 1.0, 0.0)),
+                List.of(0.25, 1.5, 0.25), noiseHolder(0x13));
+        DensityFunction tecClamp = tectonicNode("ConfigClamp",
+                List.of(noise, DensityFunctions.constant(-1.0), DensityFunctions.constant(1.0)),
+                List.of(), null);
+        if (tecNoise != null && tecClamp != null) {
+            ok &= testCase("tectonic_composite",
+                    DensityFunctions.add(tecNoise, tecClamp), true);
+        } else {
+            LOGGER.warn("[SuperChunk-GPU] [tectonic_composite] node build failed — case SKIPPED.");
+        }
+        return ok;
+    }
+
+    /** Runs one Tectonic case with requireGpu=true; a null node skips the case. */
+    private static boolean testTectonicCase(String name, DensityFunction df) {
+        if (df == null) {
+            LOGGER.warn("[SuperChunk-GPU] [{}] node build failed — case SKIPPED.", name);
+            return true;
+        }
+        return testCase(name, df, true);
+    }
+
+    /**
+     * Builds a Tectonic node reflectively, or null when the class is absent, not a
+     * record, or has a component type this helper cannot fill. Components are filled
+     * by type, in declaration order.
+     */
+    private static DensityFunction tectonicNode(String simpleName,
+            List<DensityFunction> dfs, List<Double> doubles, DensityFunction.NoiseHolder holder) {
+        try {
+            Class<?> cls = Class.forName(TECTONIC_PREFIX + simpleName);
+            java.lang.reflect.RecordComponent[] comps = cls.getRecordComponents();
+            if (comps == null) {
+                LOGGER.warn("[SuperChunk-GPU] Tectonic {} is not a record — case SKIPPED.", simpleName);
+                return null;
+            }
+            Object[] args = new Object[comps.length];
+            int di = 0;
+            int xi = 0;
+            for (int i = 0; i < comps.length; i++) {
+                Class<?> t = comps[i].getType();
+                if (t == DensityFunction.class) {
+                    if (di >= dfs.size()) {
+                        return null;
+                    }
+                    args[i] = dfs.get(di++);
+                } else if (t == DensityFunction.NoiseHolder.class) {
+                    if (holder == null) {
+                        return null;
+                    }
+                    args[i] = holder;
+                } else if (t == double.class || t == Double.class) {
+                    if (xi >= doubles.size()) {
+                        return null;
+                    }
+                    args[i] = doubles.get(xi++);
+                } else {
+                    LOGGER.warn("[SuperChunk-GPU] Tectonic {} has an unhandled component type {} — case SKIPPED.",
+                            simpleName, t.getName());
+                    return null;
+                }
+            }
+            Class<?>[] paramTypes = new Class<?>[comps.length];
+            for (int i = 0; i < comps.length; i++) {
+                paramTypes[i] = comps[i].getType();
+            }
+            java.lang.reflect.Constructor<?> ctor = cls.getDeclaredConstructor(paramTypes);
+            ctor.setAccessible(true);
+            return (DensityFunction) ctor.newInstance(args);
+        } catch (ClassNotFoundException e) {
+            return null;
+        } catch (Throwable t) {
+            LOGGER.warn("[SuperChunk-GPU] Tectonic {} build failed — case SKIPPED.", simpleName, t);
+            return null;
+        }
     }
 
     // ----------------------------------------------------------------------

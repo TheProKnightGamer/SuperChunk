@@ -76,6 +76,20 @@ public abstract class MixinClimateSampler implements dev.superchunk.worldgen.Cli
         this.superchunk$depthSplit = split;
     }
 
+    /** A level sampler's depth hoisted into a per-column plan (set by DFC's RandomState from the vanilla depth), or null. */
+    @org.spongepowered.asm.mixin.Unique
+    private dev.superchunk.worldgen.DepthHoistedPlan superchunk$depthPlan;
+
+    @Override
+    public dev.superchunk.worldgen.DepthHoistedPlan superchunk$depthPlan() {
+        return this.superchunk$depthPlan;
+    }
+
+    @Override
+    public void superchunk$setDepthPlan(dev.superchunk.worldgen.DepthHoistedPlan plan) {
+        this.superchunk$depthPlan = plan;
+    }
+
     /** Real-DF correctness check: compare each GPU-served sample to vanilla compute(). Off by default. */
     private static final boolean superchunk$verify = Boolean.getBoolean("superchunk.biome.verify");
 

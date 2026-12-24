@@ -59,8 +59,10 @@ import java.util.Map;
  * <p>Supported: Constant, Add, Mul, Min/MinShort, Max/MaxShort, Abs, Square,
  * Cube, NegMul (half/quarter_negative), Squeeze, YClampedGradient, RangeChoice,
  * DFTNoise, ShiftedNoise, DFTShift/A/B, DFTWeirdScaledSampler, Spline,
- * BlendedNoise (vanilla "old_blended_noise" via {@code df_blended_noise}), Root.
- * Unsupported: DelegateNode, CacheLikeNode, and any unrecognised subtype.
+ * BlendedNoise (vanilla "old_blended_noise" via {@code df_blended_noise}), Root,
+ * and the four Tectonic nodes below (via DelegateNode, read by reflection).
+ * Unsupported: DelegateNode (except BlendedNoise and the four Tectonic nodes),
+ * CacheLikeNode, and any unrecognised subtype.
  */
 public final class OpenCLAstEmitter {
 
@@ -1332,6 +1334,15 @@ public final class OpenCLAstEmitter {
             return emitBlendedNoise(bn);
         }
         if (node instanceof DelegateNode dn) {
+            // Tectonic (dev.worldgen.tectonic) density functions — slice 2 (PR2).
+            // McToAst does not know them, so they arrive wrapped in a DelegateNode
+            // and would otherwise throw below and fall back to CPU for the whole DF.
+            // A supported Tectonic node is emitted inline instead; anything else
+            // keeps the existing CPU fallback.
+            String tectonic = tryEmitTectonic(dn.getDelegate());
+            if (tectonic != null) {
+                return tectonic;
+            }
             AstNode inner = delegateInnerAst(dn);
             if (inner != null) {
                 return call(inner);
@@ -1413,6 +1424,105 @@ public final class OpenCLAstEmitter {
         }
         throw new UnsupportedDfNodeException("Unsupported AstNode subtype: " + node.getClass().getName()
                 + " (DelegateNode / CacheLikeNode and unknown nodes fall back to CPU)");
+    }
+
+    // ----------------------------------------------------------------------
+    // Tectonic (dev.worldgen.tectonic) density functions — slice 2 (PR2).
+    //
+    // Ported from gpu-pregenerator's DensityCompiler.tryCompileTectonicNode (MIT,
+    // clean-room, by James-bb-ALT). The four node types below are emitted inline;
+    // anything else Tectonic (or any reflective failure) returns null and keeps
+    // the existing DelegateNode CPU fallback above.
+    //
+    // POR CONFIRMAR: the Tectonic method names (value/input/min/max/noise/shiftX/
+    // shiftZ/scale/multiplier/offset) and the node semantics below are taken from
+    // gpu-pregenerator's reflective handling only — there is no Tectonic jar on
+    // this VM to confirm them against. If a method is missing at runtime the node
+    // falls back to CPU (never a wrong kernel); a wrong-but-present method would
+    // be caught by the Tectonic parity cases in GpuDfcParityTest.
+    // ----------------------------------------------------------------------
+
+    /** Class-name prefix of Tectonic's density-function nodes. */
+    private static final String TECTONIC_PREFIX = "dev.worldgen.tectonic.worldgen.densityfunction.";
+
+    /**
+     * Emits OpenCL for a Tectonic density function, or {@code null} when it is not
+     * a supported Tectonic node (or a reflective read fails) — the caller then
+     * keeps the existing DelegateNode CPU fallback.
+     */
+    private String tryEmitTectonic(DensityFunction df) {
+        if (df == null || !df.getClass().getName().startsWith(TECTONIC_PREFIX)) {
+            return null;
+        }
+        try {
+            Class<?> cls = df.getClass();
+            switch (cls.getSimpleName()) {
+                case "ConfigConstant" -> {
+                    double value = (double) cls.getMethod("value").invoke(df);
+                    return realLit(value);
+                }
+                case "ConfigClamp" -> {
+                    DensityFunction input = (DensityFunction) cls.getMethod("input").invoke(df);
+                    DensityFunction minFn = (DensityFunction) cls.getMethod("min").invoke(df);
+                    DensityFunction maxFn = (DensityFunction) cls.getMethod("max").invoke(df);
+                    // gpu-pregenerator: min(input, max) then max(that, min).
+                    return "fmax(fmin(" + childExpr(input) + ", " + childExpr(maxFn) + "), " + childExpr(minFn) + ")";
+                }
+                case "Invert" -> {
+                    DensityFunction input = (DensityFunction) cls.getMethod("input").invoke(df);
+                    // gpu-pregenerator OP_RECIPROCAL: 1.0 / x.
+                    return "(REAL_C(1.0) / (" + childExpr(input) + "))";
+                }
+                case "ConfigNoise" -> {
+                    DensityFunction.NoiseHolder holder =
+                            (DensityFunction.NoiseHolder) cls.getMethod("noise").invoke(df);
+                    if (holder == null || holder.noise() == null) {
+                        return null;
+                    }
+                    DensityFunction shiftX = (DensityFunction) cls.getMethod("shiftX").invoke(df);
+                    DensityFunction shiftZ = (DensityFunction) cls.getMethod("shiftZ").invoke(df);
+                    double scale = (double) cls.getMethod("scale").invoke(df);
+                    double multiplier = (double) cls.getMethod("multiplier").invoke(df);
+                    double offset = (double) cls.getMethod("offset").invoke(df);
+                    return helperTectonicConfigNoise(holder, shiftX, shiftZ, scale, multiplier, offset);
+                }
+                default -> {
+                    return null;
+                }
+            }
+        } catch (Throwable t) {
+            // Any reflective failure (missing method, wrong type) -> CPU fallback.
+            return null;
+        }
+    }
+
+    /**
+     * Converts a child density function to AST and emits its call expression.
+     * A nested Tectonic child converts to a DelegateNode, which {@link #call}
+     * routes back through {@link #emitExpr} and this Tectonic branch, so nesting
+     * terminates one Tectonic level per recursion.
+     */
+    private String childExpr(DensityFunction child) {
+        return call(McToAst.toAst(child));
+    }
+
+    /**
+     * Tectonic ConfigNoise: NormalNoise sampled at (x*scale + shiftX, 0, z*scale
+     * + shiftZ), times multiplier plus offset — the gpu-pregenerator model
+     * (NormalNoise registered with xzScale=scale, yScale=0.0; shiftY constant
+     * 0.0). Emitted in the exact shape of {@link #helperShiftedNoise} so the
+     * signed-zero y coordinate matches a vanilla ShiftedNoise with yScale 0.
+     */
+    private String helperTectonicConfigNoise(DensityFunction.NoiseHolder holder,
+            DensityFunction shiftX, DensityFunction shiftZ,
+            double scale, double multiplier, double offset) {
+        int id = noiseRegistry.register(holder);
+        String body = "    real d = (real) x * " + realLit(scale) + " + " + call(McToAst.toAst(shiftX)) + ";\n"
+                + "    real e = (real) y * REAL_C(0.0) + REAL_C(0.0);\n"
+                + "    real f = (real) z * " + realLit(scale) + " + " + call(McToAst.toAst(shiftZ)) + ";\n"
+                + "    return " + noiseValueFn + "(" + id + ", " + treeArgs + ", d, e, f);\n";
+        String sampled = emitHelperFn(body);
+        return "((" + sampled + ") * " + realLit(multiplier) + " + " + realLit(offset) + ")";
     }
 
     // ----------------------------------------------------------------------
