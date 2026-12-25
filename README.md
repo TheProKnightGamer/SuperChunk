@@ -143,7 +143,13 @@ Fixed since 0.7.0:
 - with Bye Pregen, light sources placed by world generation (lava, torches, glow lichen) gave no
   light to the blocks around them until something next to them changed, and Distant Horizons'
   own LOD generation failed for some chunks and built wrong LODs for others
-  ([#49](https://github.com/TheProKnightGamer/SuperChunk/issues/49)).
+  ([#49](https://github.com/TheProKnightGamer/SuperChunk/issues/49));
+- ModernFix and the Fabric API (as in packs with Sinytra Connector) no longer turn SuperChunk's
+  noise and surface shortcuts off. With either installed, terrain noise took over twice the CPU
+  time it does now;
+- the same for YUNG's API (used by all of YUNG's structure mods) and Iron's Spells 'n Spellbooks: the
+  noise shortcuts now step aside only in the chunks these mods change, near their own structures;
+- no more false "please report this line" warnings about `ChunkMap` with Sable (Create Aeronautics).
 
 Not compatible: **Better Chunk Loading** and **Moonrise**, which replace the same chunk system
 SuperChunk does. The game stops at startup and names the mod to remove.

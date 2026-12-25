@@ -2,9 +2,13 @@ package dev.superchunk;
 
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.AnnotationNode;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldInsnNode;
+import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TypeInsnNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
@@ -49,6 +53,11 @@ import java.util.function.UnaryOperator;
  * {@code @WrapOperation} is not used for these: its handler passes the call's arguments to the
  * original as a boxed array, which costs more than several of these redirects save.) Only mixins in
  * {@link #GIVES_WAY} are removed; any other redirect stays and the log names both mods.
+ *
+ * <p><b>Wildcards.</b> For a selector with a {@code *} Mixin passes over every method another mixin
+ * merged, so such a hook never fails on a replaced method: it is only missing there. That matters
+ * where the game's method has what the hook looks for, so for these the method's body is read
+ * ({@link #reached}). Sable's {@code method = "*"} hook on one call in {@code ChunkMap} is why.
  *
  * <p>Reading is conservative: a selector that cannot be understood counts as naming every method.
  * The cost of a wrong guess is one optimization, never a wrong block.
@@ -301,7 +310,7 @@ public final class OverwriteStandDown {
             }
             for (int i = 0; i < foreignNodes.size(); i++) {
                 UnaryOperator<String> theirNames = remapper(foreignInfos.get(i));
-                String clash = replaced.isEmpty() ? null : clash(replaced, foreignNodes.get(i), theirNames);
+                String clash = replaced.isEmpty() ? null : clash(replaced, foreignNodes.get(i), theirNames, target);
                 if (clash == null && !claimed.isEmpty()) {
                     clash = siteClash(claimed, sites(foreignNodes.get(i), theirNames));
                 }
@@ -354,9 +363,10 @@ public final class OverwriteStandDown {
 
     /**
      * What in {@code foreign} cannot share one of the {@code replaced} methods with a replacement
-     * (for the log), or null. {@code remap} turns a selector as written into runtime names.
+     * (for the log), or null. {@code remap} turns a selector as written into runtime names;
+     * {@code target} is the class before any mixin, or null when it is not at hand.
      */
-    static String clash(Set<String> replaced, ClassNode foreign, UnaryOperator<String> remap) {
+    static String clash(Set<String> replaced, ClassNode foreign, UnaryOperator<String> remap, ClassNode target) {
         for (MethodNode method : foreign.methods) {
             if (method.name.startsWith("<")) {
                 continue;
@@ -389,7 +399,12 @@ public final class OverwriteStandDown {
                         } catch (Throwable t) {
                             resolved = (String) selector;
                         }
-                        String hit = names(resolved == null ? (String) selector : resolved, replaced);
+                        if (resolved == null) {
+                            resolved = (String) selector;
+                        }
+                        Selector parsed = Selector.of(resolved);
+                        String hit = names(resolved, target != null && parsed.understood && parsed.prefix
+                                ? reached(replaced, target, annotation, remap) : replaced);
                         if (hit != null) {
                             return "@" + simpleName(annotation.desc) + " in " + hit;
                         }
@@ -405,6 +420,76 @@ public final class OverwriteStandDown {
     }
 
     /**
+     * Those of {@code replaced} whose body in {@code target} has something one of the injector's
+     * {@code @At}s can be. Slices and ordinals are not looked at, and an {@code @At} that is not a plain
+     * call, field or construction with a plain target counts as being in every method.
+     */
+    static Set<String> reached(Set<String> replaced, ClassNode target, AnnotationNode injector, UnaryOperator<String> remap) {
+        List<AnnotationNode> ats = ats(injector);
+        if (ats.isEmpty()) {
+            return replaced;
+        }
+        Set<String> out = new HashSet<>();
+        for (String candidate : replaced) {
+            MethodNode body = null;
+            for (MethodNode method : target.methods) {
+                if (candidate.equals(method.name + method.desc)) {
+                    body = method;
+                    break;
+                }
+            }
+            for (AnnotationNode at : ats) {
+                if (body == null || canBeIn(body, at, remap)) {
+                    out.add(candidate);
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    private static boolean canBeIn(MethodNode body, AnnotationNode at, UnaryOperator<String> remap) {
+        if (!(value(at, "value") instanceof String point) || !(value(at, "target") instanceof String written)
+                || value(at, "desc") != null) {
+            return true;
+        }
+        String kind = point.startsWith("INVOKE") ? "INVOKE" : point;
+        String member = resolve(remap, written).replace(" ", "");
+        if (!kind.equals("INVOKE") && !kind.equals("FIELD") && !kind.equals("NEW")
+                || member.isEmpty() || "@/".indexOf(member.charAt(0)) >= 0
+                || member.indexOf('*') >= 0 || member.indexOf('+') >= 0 || member.indexOf('{') >= 0) {
+            return true;
+        }
+        for (AbstractInsnNode insn = body.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+            String here = switch (kind) {
+                case "INVOKE" -> insn instanceof MethodInsnNode call ? call.name + call.desc : null;
+                case "FIELD" -> insn instanceof FieldInsnNode field ? field.name + ':' + field.desc : null;
+                default -> insn instanceof TypeInsnNode type && type.getOpcode() == Opcodes.NEW ? type.desc : null;
+            };
+            if (here != null && sameMember(kind, member, here)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The injector's {@code at}: one annotation or a list. */
+    private static List<AnnotationNode> ats(AnnotationNode injector) {
+        List<AnnotationNode> out = new ArrayList<>();
+        Object at = value(injector, "at");
+        if (at instanceof AnnotationNode node) {
+            out.add(node);
+        } else if (at instanceof List<?> list) {
+            for (Object o : list) {
+                if (o instanceof AnnotationNode node) {
+                    out.add(node);
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
      * True when the injector only touches a method's entry or exits, which Mixin allows in a replaced
      * method and which mean the same in a replacement: every {@code @At} is {@code HEAD}, or
      * {@code RETURN}/{@code TAIL} without an ordinal, and nothing reads the replacement's local
@@ -415,17 +500,7 @@ public final class OverwriteStandDown {
         if (kind.equals("WrapMethod")) {
             return true;
         }
-        List<AnnotationNode> ats = new ArrayList<>();
-        Object at = value(injector, "at");
-        if (at instanceof AnnotationNode node) {
-            ats.add(node);
-        } else if (at instanceof List<?> list) {
-            for (Object o : list) {
-                if (o instanceof AnnotationNode node) {
-                    ats.add(node);
-                }
-            }
-        }
+        List<AnnotationNode> ats = ats(injector);
         if (ats.isEmpty()) {
             return false; // @ModifyConstant and anything else without an @At
         }
@@ -498,18 +573,7 @@ public final class OverwriteStandDown {
                     if (!isMixinAnnotation(annotation.desc) || !(value(annotation, "method") instanceof List<?> selectors)) {
                         continue;
                     }
-                    List<AnnotationNode> ats = new ArrayList<>();
-                    Object at = value(annotation, "at");
-                    if (at instanceof AnnotationNode node) {
-                        ats.add(node);
-                    } else if (at instanceof List<?> list) {
-                        for (Object o : list) {
-                            if (o instanceof AnnotationNode node) {
-                                ats.add(node);
-                            }
-                        }
-                    }
-                    for (AnnotationNode node : ats) {
+                    for (AnnotationNode node : ats(annotation)) {
                         Object v = value(node, "value");
                         Object t = value(node, "target");
                         String where = v instanceof String str ? (str.startsWith("INVOKE") ? "INVOKE" : str) : "";

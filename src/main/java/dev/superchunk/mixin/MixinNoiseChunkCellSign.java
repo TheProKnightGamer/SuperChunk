@@ -7,6 +7,7 @@ import dev.superchunk.gpu.dfc.OnDeviceInterp;
 import dev.superchunk.worldgen.AirCells;
 import dev.superchunk.worldgen.BlockFillHooks;
 import dev.superchunk.worldgen.CellSignSkip;
+import dev.superchunk.worldgen.FillMarks;
 import net.minecraft.world.level.levelgen.Aquifer;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.NoiseChunk;
@@ -26,7 +27,7 @@ import java.util.List;
  * the bound instead of 128 per-block evaluations.
  */
 @Mixin(NoiseChunk.class)
-public abstract class MixinNoiseChunkCellSign implements CellSignSkip.Chunk {
+public abstract class MixinNoiseChunkCellSign implements CellSignSkip.Chunk, FillMarks.Cache {
 
     @Shadow @Final List<?> cellCaches;
 
@@ -41,6 +42,19 @@ public abstract class MixinNoiseChunkCellSign implements CellSignSkip.Chunk {
     @Unique private DensityFunction superchunk$veinToggle;
     /** {@code null} until bound; {@link Boolean#TRUE} when there is no vein filler; FALSE when unbounded. */
     @Unique private Object superchunk$veinProgram;
+
+    /** {@link FillMarks}: whether another mod's code has to run in this chunk's fill. */
+    @Unique private byte superchunk$fillMark;
+
+    @Override
+    public byte superchunk$fillMark() {
+        return this.superchunk$fillMark;
+    }
+
+    @Override
+    public void superchunk$setFillMark(byte mark) {
+        this.superchunk$fillMark = mark;
+    }
 
     @Override
     public Object superchunk$cellSignProgram() {
@@ -182,7 +196,7 @@ public abstract class MixinNoiseChunkCellSign implements CellSignSkip.Chunk {
                 : OnDeviceInterp.ENABLED ? "on-device interpolation"
                 : !AirCells.ENABLED ? "air cells off"
                 : !otherAquifer.isEmpty() ? otherAquifer
-                : !BlockFillHooks.unhooked() ? null // BlockFillHooks names a foreign hook itself; early chunks may not know yet
+                : !BlockFillHooks.unhooked((NoiseChunk) (Object) this) ? null // named by BlockFillHooks or FillMarks; early chunks may not know yet
                 : "";
         if (!"".equals(reason)) {
             if (reason != null) {

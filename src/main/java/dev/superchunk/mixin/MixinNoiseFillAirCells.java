@@ -40,7 +40,7 @@ public abstract class MixinNoiseFillAirCells {
     private void superchunk$selectCell(NoiseChunk nc, int cellY, int cellZ, Operation<Void> original) {
         original.call(nc, cellY, cellZ);
         if (AirCells.ENABLED && nc instanceof AirCells.Chunk chunk) {
-            boolean unhooked = BlockFillHooks.unhooked();
+            boolean unhooked = BlockFillHooks.unhooked(nc);
             boolean air = unhooked && AirCells.cellIsAir(nc);
             chunk.superchunk$setAirCell(air);
             chunk.superchunk$setSolidCell(!air && unhooked && !CellSignSkip.VERIFY && superchunk$provenSolid(nc));

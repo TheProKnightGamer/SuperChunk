@@ -68,7 +68,98 @@ public final class MixinTargetScanTest {
         check(MixinTargetScan.foreignHook("test.scan.Hooked#untouched") == null, "untouched method reported hooked");
         check(MixinTargetScan.foreignHook("test.scan.OnlyOurs#plain") == null, "clean class method reported hooked");
         check(MixinTargetScan.foreignHook("test.scan.NeverScanned#x").startsWith("<"), "unscanned class must fail closed per method");
-        System.out.println("MixinTargetScan: clean, foreign (visible and invisible), unscanned, accessor and per-method cases passed");
+        seedCopiers();
+        fillMarks();
+        System.out.println("MixinTargetScan: clean, foreign (visible and invisible), unscanned, accessor, per-method, seed-copier and fill-mark cases passed");
+    }
+
+    /** The Fabric biome API's hooks in NoiseChunk do not count, but only those, only there, and nobody else's. */
+    private static void seedCopiers() {
+        String noiseChunk = "net/minecraft/world/level/levelgen/NoiseChunk", dotted = noiseChunk.replace('/', '.');
+        String fabric = "net.fabricmc.fabric.mixin.biome.ChunkNoiseSamplerMixin";
+        MethodNode init = foreignNamed(fabric, "handler$bfa000$fabric_biome_api_v1$init", "()V");
+        MethodNode sampler = foreignNamed(fabric, "handler$bfa001$fabric_biome_api_v1$createMultiNoiseSampler", "()V");
+        MixinTargetScan.record(noiseChunk, node(noiseChunk, init, sampler, calling(noiseChunk, "<init>", init),
+                calling(noiseChunk, "cachedClimateSampler", sampler), plain()));
+        check(MixinTargetScan.foreignMixin(dotted) == null, "the Fabric biome API's seed hooks counted for NoiseChunk");
+        check(MixinTargetScan.foreignHook(dotted + "#cachedClimateSampler") == null, "the Fabric biome API's seed hook counted for the sampler");
+
+        // another mod next to it is still found, in the class and in the same method
+        MethodNode fill = foreignNamed("com.other.mod.NoiseChunkMixin", "handler$abc000$other$fill", "()V");
+        MethodNode both = calling(noiseChunk, "<init>", init);
+        both.instructions.insertBefore(both.instructions.getLast(), new MethodInsnNode(Opcodes.INVOKEVIRTUAL, noiseChunk, fill.name, fill.desc));
+        MixinTargetScan.record(noiseChunk, node(noiseChunk, init, sampler, both, calling(noiseChunk, "cachedClimateSampler", sampler),
+                fill, calling(noiseChunk, "getInterpolatedState", fill)));
+        check(MixinTargetScan.foreignMixin(dotted).contains("other.mod"), "a fill hook hidden by the Fabric biome API's");
+        check(MixinTargetScan.foreignHook(dotted + "#getInterpolatedState").contains("other.mod"), "a fill hook missed per method");
+        check(MixinTargetScan.foreignHook(dotted + "#<init>").contains("other.mod"), "another mod's hook in the same method missed");
+
+        // the same mixin doing more than it was read for
+        MixinTargetScan.record(noiseChunk, node(noiseChunk, init, calling(noiseChunk, "<init>", init), calling(noiseChunk, "updateForY", init)));
+        check(fabric.equals(MixinTargetScan.foreignMixin(dotted)), "a new hook of the Fabric biome API's was let through");
+        MixinTargetScan.record(noiseChunk, node(noiseChunk, init, calling(noiseChunk, "<init>", init), foreignNamed(fabric, "getInterpolatedState", "()V")));
+        check(fabric.equals(MixinTargetScan.foreignMixin(dotted)), "an @Overwrite of the Fabric biome API's was let through");
+        MixinTargetScan.record(noiseChunk, node(noiseChunk, foreignNamed(fabric, "redirect$bfa002$fabric_biome_api_v1$x", "()V")));
+        check(fabric.equals(MixinTargetScan.foreignMixin(dotted)), "a redirect of the Fabric biome API's was let through");
+        // and in another class
+        MixinTargetScan.record("test/scan/Elsewhere", node("test/scan/Elsewhere", init, calling("test/scan/Elsewhere", "<init>", init)));
+        check(fabric.equals(MixinTargetScan.foreignMixin("test.scan.Elsewhere")), "the seed copiers were let through outside NoiseChunk");
+    }
+
+    /** YUNG's API and Iron's Spells change the fill in marked chunks only: named as such, not as foreign. */
+    private static void fillMarks() {
+        String noiseChunk = "net/minecraft/world/level/levelgen/NoiseChunk", beardifier = "net/minecraft/world/level/levelgen/Beardifier";
+        String dottedChunk = noiseChunk.replace('/', '.'), dottedBeard = beardifier.replace('/', '.');
+        String yungs = "com.yungnickyoung.minecraft.yungsapi.mixin.NoiseChunkMixin", yungsBeard = "com.yungnickyoung.minecraft.yungsapi.mixin.BeardifierMixin";
+        // names as Mixin merged them in a real game (exported class)
+        String irons = "io.redspace.ironsspellbooks.mixin.NoiseChunkMixin", ironsBeard = "io.redspace.ironsspellbooks.mixin.BeardifierMixin";
+        MethodNode attach = foreignNamed(yungs, "handler$zbf000$yungsapi$attachNoiseChunkToBeardifier", "()V");
+        MethodNode fill = foreignNamed(yungs, "handler$zbf000$yungsapi$dontFillMarkedPositions", "()V");
+        MethodNode mask = foreignNamed(yungs, "getOrCreateAquiferOverrideMask", "()V");
+        MethodNode lambda = foreignNamed(yungs, "mdbdb017$yungsapi$lambda$yungsapi_dontFillMarkedPositions$0$0", "()V");
+        MethodNode nuke = foreignNamed(irons, "handler$zzn000$irons_spellbooks$cancelAquifierGeneration", "()V");
+        MethodNode status = foreignNamed(irons, "irons_spellbooks$setAquifierStatus", "()V");
+        MethodNode state = calling(noiseChunk, "getInterpolatedState", fill);
+        state.instructions.insertBefore(state.instructions.getLast(), new MethodInsnNode(Opcodes.INVOKEVIRTUAL, noiseChunk, nuke.name, nuke.desc));
+        MixinTargetScan.record(noiseChunk, node(noiseChunk, attach, fill, mask, lambda, nuke, status, calling(noiseChunk, "<init>", attach), state));
+        check(MixinTargetScan.foreignMixin(dottedChunk) == null, "a marked-chunk mixin counted as foreign");
+        check(MixinTargetScan.fillMarks(dottedChunk).contains(yungs) && MixinTargetScan.fillMarks(dottedChunk).contains(irons), "a marked-chunk mixin was not named");
+
+        MethodNode density = foreignNamed(yungsBeard, "handler$zbb000$yungsapi$calculateDensity", "()V");
+        MethodNode setter = foreignNamed(yungsBeard, "setEnhancedJunctionIterator", "()V");
+        MethodNode pieces = foreignNamed(ironsBeard, "handler$zza000$irons_spellbooks$injectCustomTerrainAdaptation", "()V");
+        MixinTargetScan.record(beardifier, node(beardifier, density, setter, pieces, calling(beardifier, "compute", density),
+                calling(beardifier, "lambda$forStructuresInChunk$2", pieces)));
+        check(MixinTargetScan.foreignMixin(dottedBeard) == null, "a marked-chunk beardifier mixin counted as foreign");
+        check(MixinTargetScan.foreignHook(dottedBeard + "#compute") == null, "the marked-chunk density hook counted for compute");
+        check(MixinTargetScan.fillMarks(dottedBeard).trim().equals(yungsBeard), "only YUNG's API marks the beardifier");
+
+        MethodNode override = foreignNamed("dev.worldgen.lithostitched.mixin.common.BeardifierMixin", "handler$zcc000$lithostitched$overrideTerrainAdaption", "()V");
+        MixinTargetScan.record(beardifier, node(beardifier, override, calling(beardifier, "lambda$forStructuresInChunk$2", override)));
+        check(MixinTargetScan.foreignMixin(dottedBeard) == null && MixinTargetScan.fillMarks(dottedBeard).isEmpty(), "Lithostitched's piece hook counted");
+        MixinTargetScan.record(beardifier, node(beardifier, override, calling(beardifier, "isInKernelRange", override)));
+        check(MixinTargetScan.foreignMixin(dottedBeard).contains("lithostitched"), "a new hook of Lithostitched's was let through");
+
+        // versions that do more than was read: foreign again, and no marks to rely on
+        System.clearProperty("superchunk.internal.mixinScan." + dottedBeard + "#compute");
+        MixinTargetScan.record(beardifier, node(beardifier, density, calling(beardifier, "compute", density), calling(beardifier, "getBuryContribution", density)));
+        check(yungsBeard.equals(MixinTargetScan.foreignMixin(dottedBeard)), "a new density hook of YUNG's API's was let through");
+        check(yungsBeard.equals(MixinTargetScan.foreignHook(dottedBeard + "#compute")), "a new version's hook was not recorded for compute");
+        check(MixinTargetScan.fillMarks(dottedBeard).isEmpty(), "marks kept for a mixin that does more");
+        MixinTargetScan.record(noiseChunk, node(noiseChunk, fill, calling(noiseChunk, "getInterpolatedState", fill), foreignNamed(yungs, "updateForY", "()V")));
+        check(yungs.equals(MixinTargetScan.foreignMixin(dottedChunk)), "an @Overwrite of YUNG's API's was let through");
+        MixinTargetScan.record(noiseChunk, node(noiseChunk, fill, calling(noiseChunk, "getInterpolatedState", fill),
+                foreignNamed(yungs, "mdbdb017$yungsapi$lambda$yungsapi_somethingNew$0$0", "()V")));
+        check(yungs.equals(MixinTargetScan.foreignMixin(dottedChunk)), "an unknown lambda of YUNG's API's was let through");
+        check(MixinTargetScan.fillMarks("test.scan.NeverScanned") == null, "an unscanned class must not read as unmarked");
+    }
+
+    private static MethodNode calling(String owner, String name, MethodNode handler) {
+        MethodNode method = new MethodNode(Opcodes.ACC_PUBLIC, name, "(I)V", null, null);
+        method.instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        method.instructions.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, owner, handler.name, handler.desc));
+        method.instructions.add(new InsnNode(Opcodes.RETURN));
+        return method;
     }
 
     private static MethodNode foreignNamed(String mixin, String name, String desc) {
