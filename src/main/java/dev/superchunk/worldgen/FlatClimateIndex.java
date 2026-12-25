@@ -1,5 +1,6 @@
 package dev.superchunk.worldgen;
 
+import dev.superchunk.diag.StageAb;
 import net.minecraft.world.level.biome.Climate;
 
 import java.lang.reflect.Field;
@@ -36,12 +37,15 @@ import java.util.concurrent.atomic.AtomicLong;
  * Summing a node's squared terms in any order yields the same {@code long}, and the parent's
  * recomputation of a returned leaf's distance ({@code metric.distance(leaf1, values)}) is
  * reproduced, so every comparison sees the value vanilla computes.
+ *
+ * <p>Targets that differ only in depth, as down a biome-fill column, are answered by
+ * {@link ColumnBiomeSearch} from the second on, with the same leaf.
  */
 public final class FlatClimateIndex {
 
     /** Bounds and targets within +/-2^28 keep seven squared differences below 2^61. */
     private static final int LIMIT = 1 << 28;
-    private static final int STRIDE = 14;
+    static final int STRIDE = 14;
 
     private static final String RTREE = "net.minecraft.world.level.biome.Climate$RTree";
     private static final String NODE = RTREE + "$Node";
@@ -77,6 +81,7 @@ public final class FlatClimateIndex {
     public static void reportVerify() {
         long m = MISMATCHES.get();
         LOGGER.info("[flat-climate] VERIFY: checked={} MISMATCHES={} -> {}", VERIFIED.get(), m, m == 0 ? "PASS" : "FAIL");
+        LOGGER.info("[flat-climate] {}", ColumnBiomeSearch.counts());
     }
 
     private final int[] bounds;
@@ -87,6 +92,8 @@ public final class FlatClimateIndex {
     private final Object[] value;
     private final ThreadLocal<Object> lastResult;
     private final IdentityHashMap<Object, Integer> leafIndex;
+    /** Null where the tree is too small, or has too many depth ranges, for it to pay. */
+    private final ColumnBiomeSearch columns;
 
     private FlatClimateIndex(int[] bounds, int[] first, int[] count, Object[] leaf, Object[] value,
                              ThreadLocal<Object> lastResult, IdentityHashMap<Object, Integer> leafIndex) {
@@ -97,6 +104,7 @@ public final class FlatClimateIndex {
         this.value = value;
         this.lastResult = lastResult;
         this.leafIndex = leafIndex;
+        this.columns = ColumnBiomeSearch.of(bounds, first, count);
     }
 
     /**
@@ -117,18 +125,19 @@ public final class FlatClimateIndex {
         if (this.first[0] < 0) {
             best = 0; // the root is the only leaf; vanilla's Leaf.search returns itself
         } else {
-            long bestDist;
-            if (warmLeaf == null) {
-                best = -1;
-                bestDist = Long.MAX_VALUE;
-            } else {
-                best = indexOf(warmLeaf);
-                if (best < 0) {
+            int warm = -1;
+            if (warmLeaf != null) {
+                warm = indexOf(warmLeaf);
+                if (warm < 0) {
                     return null; // not one of this tree's leaves: let vanilla decide
                 }
-                bestDist = distance(best, Long.MAX_VALUE, t0, t1, t2, t3, t4, t5);
             }
-            best = searchSub(0, best, bestDist, t0, t1, t2, t3, t4, t5);
+            best = this.columns == null || (StageAb.COLUMN_BIOMES && StageAb.off()) ? -1
+                    : this.columns.find(t0, t1, t2, t3, t4, t5, warm);
+            if (best < 0) {
+                long bestDist = warm < 0 ? Long.MAX_VALUE : distance(warm, Long.MAX_VALUE, t0, t1, t2, t3, t4, t5);
+                best = searchSub(0, warm, bestDist, t0, t1, t2, t3, t4, t5);
+            }
         }
         Object result = this.leaf[best];
         if (result != warmLeaf) {
@@ -144,6 +153,11 @@ public final class FlatClimateIndex {
 
     public void setWarmStart(Object leafObject) {
         this.lastResult.set(leafObject);
+    }
+
+    /** The column search in front of the tree search, or null when this tree has none. */
+    ColumnBiomeSearch columns() {
+        return this.columns;
     }
 
     private int searchSub(int node, int best, long bestDist, int t0, int t1, int t2, int t3, int t4, int t5) {
@@ -188,7 +202,7 @@ public final class FlatClimateIndex {
     }
 
     /** {@code Mth.square(Parameter.distance(v))} for bounds and value within +/-2^28. */
-    private static long term(int v, int min, int max) {
+    static long term(int v, int min, int max) {
         long above = (long) v - max;
         long below = (long) min - v;
         long d = above > 0L ? above : Math.max(below, 0L);

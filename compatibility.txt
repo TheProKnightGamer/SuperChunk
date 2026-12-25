@@ -121,8 +121,83 @@ STATIC AUDIT  (2026-10-29: SuperChunk's mixins against the top 989 NeoForge 1.21
   KNOWN, NOT FIXED:
     Iris & Oculus Flywheel Compat warns in chat that it "is not compatible with ScalableLux"; with
     the bundled copy it cannot tell, so it does not warn. Its reason is not stated.
-    ModernFix's SurfaceSystem hooks (on by default) make the surface pass copy stand down in every
-    pack that has ModernFix: correct, but that pack loses the surface speed-up.
+    (ModernFix's worldgen patches, listed here before, no longer turn SuperChunk's shortcuts off:
+    see "SHORTCUTS THAT STOOD DOWN FOR NOTHING" below.)
+
+=============================================================
+SHORTCUTS THAT STOOD DOWN FOR NOTHING  (2026-12-21)
+=============================================================
+  WHY. SuperChunk's noise-fill and surface shortcuts answer blocks without running the game's code
+  for them, so they stand down while another mod's code is in the classes they skip. That check is
+  by class, and two very common mods tripped it without changing a block:
+
+    ModernFix (NeoForge 1.21.1, both options on by default) .. perf.worldgen_allocation overwrites
+      NoiseChunk.wrap, MaterialRuleList.calculate and three surface-rule methods to allocate less;
+      perf.optimize_surface_rules hooks SurfaceSystem.buildSurface. Off went the cell-sign, whole-cell
+      and shared-corner shortcuts, GPU block ids, the per-column climate values and the whole fast
+      surface pass. compat/ModernFixCompat now keeps both options off, as it does four others: ours
+      replace them. To keep ModernFix's, start with -Dmodernfix.config.mixin.perf.<option>=true; the
+      shortcuts then stand down as before. ModernFix's Forge 1.20.1 build (5.24.4) has only the first
+      option and leaves it off, so nothing was lost there.
+    Fabric biome API (Forgified Fabric API, so every Sinytra Connector pack; both loaders) .. its
+      NoiseChunk mixin reads a seed at the end of the constructor and puts it on the sampler that
+      cachedClimateSampler returns. End's Phantasm and Endless Biomes carry copies of it. Neither the
+      fill nor the climate values read that seed. MixinTargetScan no longer counts these three mixins
+      in NoiseChunk, as long as those two methods are all they hook.
+
+  COST, thread CPU time per chunk, radius 1024, seed 8675309, a busy machine, GPU off:
+                                            noise fill        surface         whole server
+    NeoForge + ModernFix 5.27.8, run 1 ..  11.2 ->  4.9 ms   2.46 -> 1.24 ms   28.8 -> 19.6 ms
+    NeoForge + ModernFix 5.27.8, run 2 ..  10.2 ->  4.9 ms   2.18 -> 1.27 ms   26.0 -> 19.8 ms
+    NeoForge + Fabric API 0.116.14 .....   11.5 ->  4.4 ms   1.29 -> 1.13 ms   27.5 -> 17.8 ms
+    Forge + Fabric API 0.92.6 ..........   11.2 ->  4.7 ms   1.28 -> 1.28 ms   26.2 -> 18.5 ms
+  Noise-fill and surface hashes, radius 384, 2,809 chunks: none differ between SuperChunk alone and
+  with ModernFix, with Fabric API, or (NeoForge) with Sable.
+  GPU mode with ModernFix (NeoForge, RTX 3070, radius 384): chunks with GPU block ids 0 of 2,797
+  before, 2,799 of 2,799 now; surface hashes equal to SuperChunk alone on the CPU, 2,809 chunks.
+
+  FALSE WARNINGS WITH SABLE (Create Aeronautics). Its ChunkMap mixin has a @WrapOperation with
+  method = "*" on one call, DistanceManager.inEntityTickingRange. OverwriteStandDown took the * for
+  every method SuperChunk replaces there and warned three times (getPlayers, getVisibleChunkIfPresent,
+  readChunk), asking for a report. None of the three makes that call. For a * selector Mixin passes
+  over methods another mixin merged, so such a hook cannot fail on them; it is only missing where the
+  game's method had what it looks for. That is now what is checked, in the game's own method body.
+
+  MODS THAT CHANGE ONLY SOME CHUNKS (worldgen/FillMarks). YUNG's API and Iron's Spells 'n Spellbooks do
+  change blocks from inside the fill, but only near their own structures, and they mark those chunks:
+  YUNG's API with two lists on the Beardifier (its structure pieces and junctions), Iron's Spells with
+  an object on the NoiseChunk. Everywhere else their hooks hand back what they were given. The
+  shortcuts and the beardifier replica now step aside in marked chunks only; before, they were off in
+  the whole game. Lithostitched (Forge 1.20.1) and Iron's Spells also change the terrain setting of
+  some pieces while the game collects them; that is input the beardifier replica reads, so it no
+  longer counts at all.
+  Safeguards: MixinTargetScan lists each mixin with the methods it hooks and adds. A version that hooks
+  or adds anything else, or a mark that cannot be read, puts the whole-game stand-down back.
+  Off: -Dsuperchunk.worldgen.fillMarks=false. Count of marked chunks: -Dsuperchunk.debug.fillMarks=true.
+
+  Same conditions as the table above (YUNG's = API, Better Nether Fortresses, Better Jungle Temples):
+                                            noise fill        whole server     marked chunks
+    NeoForge + YUNG's 5.1.6, run 1 .....   15.3 ->  5.3 ms   34.6 -> 21.9 ms   0 of 20,224
+    NeoForge + YUNG's 5.1.6, run 2 .....   16.4 ->  4.8 ms   32.3 -> 19.4 ms   0 of 20,224
+    Forge + YUNG's 4.0.6 ...............   12.5 ->  5.0 ms   27.9 -> 20.0 ms   0 of 20,224
+    NeoForge + Iron's Spells 3.15.6 ....   12.1 ->  5.1 ms   29.9 -> 22.5 ms   0 of 20,480
+  Of the structures in these files only Better Nether Fortresses' (182 of 4,096 Nether chunks) and
+  Iron's Spells' ice spider den mark chunks; Ribbits and Villages & Pillages use the same YUNG's
+  feature.
+
+  Same world as with the whole-game stand-down: noise-fill and surface hashes, radius 384, 2,809
+  chunks, none different. NeoForge with both mods and a test datapack of dense structures (1,422 of
+  3,328 chunks marked), CPU and GPU mode; Forge with YUNG's, Lithostitched and the datapack (324
+  marked), CPU and GPU mode; the Nether with YUNG's as shipped, both loaders, CPU mode. A build that
+  ignored the marks differed in 504 chunks. In GPU mode every unmarked chunk gets GPU block ids.
+
+  Not SuperChunk's: YUNG's API 5.1.6 keeps one fluid override per chunk, that of the last structure
+  piece that reached a block, and the game lists a chunk's structures in the order of a HashMap that
+  changes with every start. Where two structures with different overrides overlap, the same seed can
+  give two results: seen in 15 chunks, with builds from before and after this change alike.
+
+  Not tested: Iron's Spells on Forge 1.20.1 (no copy at hand; if its mixins differ from those listed,
+  the whole-game stand-down applies as before).
 
 =============================================================
 REPLACED METHODS  (2026-11-26: SuperChunk's own mixins give way to another mod's hook)
@@ -232,7 +307,8 @@ COMPATIBLE  (booted cleanly alongside SuperChunk)
   Same nine mods, 2026-09-25 (the noise-fill pass in analysis/worldgen-big-2026-09-25.md), CPU,
   every verify flag on, radius 512: zero mismatches, including 1.13B lerp-table reads. Two of the
   newer shortcuts stood down, as designed, each with one log line:
-   - YUNG's API mixes into NoiseChunk, so the air-cell skip and the GPU compact block ids stay off
+   - (Since 2026-12-21 only near its own structures, see "SHORTCUTS THAT STOOD DOWN FOR NOTHING".)
+     YUNG's API mixes into NoiseChunk, so the air-cell skip and the GPU compact block ids stay off
      ("Noise-fill shortcuts are off ... changed by com.yungnickyoung.minecraft.yungsapi.mixin.
      NoiseChunkMixin"). Its code runs for every block, as without SuperChunk.
    - Deeper Oceans adds its own density-function type (DepthMultiplier) to the overworld's

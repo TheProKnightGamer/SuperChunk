@@ -85,7 +85,7 @@ public abstract class MixinNoiseChunkCornerColumns {
             boolean ok = this.getBlender() == Blender.empty()
                     && !OnDeviceInterp.ENABLED
                     && this.interpolators.size() <= 64
-                    && BlockFillHooks.unhooked()
+                    && BlockFillHooks.unhooked((NoiseChunk) (Object) this)
                     && table.accepts(this.cellHeight, this.cellNoiseMinY, this.cellCountY, this.cellWidth);
             state = ok ? (byte) 1 : (byte) -1;
             this.superchunk$cornersState = state;

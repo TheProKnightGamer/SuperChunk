@@ -431,7 +431,11 @@ public final class CompactIds {
         if (!PROBE || nc == null) {
             return null;
         }
-        if (!blockFillUnhooked()) {
+        // Compact ids stand in for the whole per-block fill: the fast path writes decided ids without
+        // calling NoiseChunk.getInterpolatedState, the beardifier, the aquifer or the material rules,
+        // and the hybrid path calls the rule list directly. A chunk in which another mod's code in any
+        // of these has to run is not decided and takes the ordinary per-block path (BlockFillHooks).
+        if (!dev.superchunk.worldgen.BlockFillHooks.unhooked(nc)) {
             auxFailForeign.increment();
             return null;
         }
@@ -1083,17 +1087,6 @@ public final class CompactIds {
     private static final LongAdder auxFailForeign = new LongAdder();
     private static final LongAdder auxBeardGpu = new LongAdder();      // structure chunks summed on the GPU
     private static final LongAdder auxBeardCpu = new LongAdder();      // structure chunks left to the CPU (sentinels)
-
-    /**
-     * Compact ids stand in for the whole per-block fill: the fast path writes decided ids without
-     * calling {@code NoiseChunk.getInterpolatedState}, the beardifier, the aquifer or the material
-     * rules, and the hybrid path calls the rule list directly. While another mod hooks any of these
-     * (YUNG's API does, to bury its structures), no chunk is decided and every chunk takes the
-     * ordinary per-block path, where its code runs ({@link dev.superchunk.worldgen.BlockFillHooks}).
-     */
-    private static boolean blockFillUnhooked() {
-        return dev.superchunk.worldgen.BlockFillHooks.unhooked();
-    }
 
     /**
      * A chunk's aquifer FluidStatus table contained a fluid state that is not exactly

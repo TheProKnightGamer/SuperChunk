@@ -31,6 +31,10 @@ public abstract class MixinChunkAccessBiome {
     @WrapMethod(
             method = "fillBiomesFromNoise(Lnet/minecraft/world/level/biome/BiomeResolver;Lnet/minecraft/world/level/biome/Climate$Sampler;)V")
     private void superchunk$wrapBiomeFill(BiomeResolver resolver, Climate.Sampler sampler, Operation<Void> original) {
+        if (dev.superchunk.diag.StageAb.BIOMES) {
+            net.minecraft.world.level.ChunkPos pos = ((ChunkAccess) (Object) this).getPos();
+            dev.superchunk.diag.StageAb.begin(pos.x, pos.z);
+        }
         // The resolver rides along ONLY for -Dsuperchunk.biome.depthFlipVerify (it is usually
         // the dimension's MultiNoiseBiomeSource, whose RTree resolves actual biome flips).
         BiomeClimateCache.beginChunk((ChunkAccess) (Object) this, sampler, resolver);
@@ -48,6 +52,9 @@ public abstract class MixinChunkAccessBiome {
             BiomeClimateCache.endChunk();
             if (columns) {
                 dev.superchunk.worldgen.ClimateColumns.disarm();
+            }
+            if (dev.superchunk.diag.StageAb.BIOMES) {
+                dev.superchunk.diag.StageAb.end("biomes", false);
             }
             if (t0 != 0L) {
                 GpuFillStats.recordBiomeStageTime(System.nanoTime() - t0);
