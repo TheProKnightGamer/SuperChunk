@@ -477,7 +477,10 @@ public class C2MEStorageThread implements Runnable {
                     .distinct()
                     .toArray(CompletableFuture[]::new));
             while (!allFuture.isDone()) {
-                handleTasks();
+                if (!handleTasks()) {
+                    // SuperChunk: the workers are compressing; this spun a whole core per storage meanwhile
+                    LockSupport.parkNanos("Waiting for chunk writes", 50_000);
+                }
             }
             runWriteFutureGC();
         }

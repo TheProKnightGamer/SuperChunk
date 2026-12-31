@@ -12,6 +12,7 @@
     "access.IBlendingData",
     "access.IBlockEntity",
     "access.IChunkAccessNoiseChunk",
+    "access.INoiseBasedChunkGenerator",
     "access.IChunkGenerator",
     "access.IChunkHolder",
     "access.IChunkNoiseSampler",
