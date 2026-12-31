@@ -270,6 +270,15 @@ public class NewChunkHolderVanillaInterface extends ChunkHolder implements IFast
     public CompletableFuture<?> getSavingFuture() {
         synchronized (this.newHolder) {
             if (this.newHolder.isOpen()) {
+                // SuperChunk: a chunk that is accessible is ready while it only waits for its
+                // neighbours, too. Upstream took the whole wait for work on the chunk. Next to a
+                // chunk that failed to generate the wait never ends, so /save-all flush blocked the
+                // server thread on it for good, and autosave passed the chunk by for as long as it
+                // was loaded. The steps above SERVER_ACCESSIBLE touch the chunk on the server
+                // thread, where saves run, so one starting meanwhile is no race.
+                if (this.newHolder.getStatus().ordinal() >= NewChunkStatus.SERVER_ACCESSIBLE.ordinal()) {
+                    return this.newHolder.getQuietFuture();
+                }
                 return this.newHolder.getOpFuture(); // already safe to use as the implementation creates a new future
             } else {
                 return COMPLETED_VOID_FUTURE;
@@ -289,8 +298,9 @@ public class NewChunkHolderVanillaInterface extends ChunkHolder implements IFast
      * <p>IDENTITY-STABILITY REQUIREMENT: {@code saveAllChunks} loops
      * {@code while (future != holder.getChunkToSave())} (src1201 ChunkMap:425-428) — two
      * successive calls MUST return the same instance once nothing new is pending, or the save
-     * loop never terminates. {@code ItemHolder.getOpFuture()} is identity-stable when idle
-     * (static completed future) and mints a fresh future per call while busy — cache the derived
+     * loop never terminates. {@code ItemHolder.getQuietFuture()} is identity-stable while the
+     * chunk may be saved (static completed future) and {@code getOpFuture()} when idle; the latter
+     * mints a fresh future per call while busy — cache the derived
      * future keyed on (op future, current chunk) so idle+unchanged is a cache hit.
      */
     @Override
