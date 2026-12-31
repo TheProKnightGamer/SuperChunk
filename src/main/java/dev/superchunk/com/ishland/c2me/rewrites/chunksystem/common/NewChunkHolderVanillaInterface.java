@@ -377,9 +377,24 @@ public class NewChunkHolderVanillaInterface extends ChunkHolder implements IFast
         // no-op
     }
 
+    /**
+     * SuperChunk: a chunk that is accessible is ready while it only waits for its neighbours, too.
+     * Upstream took the whole wait for work on the chunk. Next to a chunk that failed to generate
+     * the wait never ends, so {@code /save-all flush} blocked the server thread on it for good, and
+     * autosave passed the chunk by for as long as it was loaded. The steps above SERVER_ACCESSIBLE
+     * touch the chunk on the server thread, where saves run, so one starting meanwhile is no race.
+     */
     @Override
     public boolean isReadyForSaving() {
-        return this.getGenerationRefCount() == 0 && this.getSavingFuture().isDone();
+        if (this.getGenerationRefCount() != 0) {
+            return false;
+        }
+        synchronized (this.newHolder) {
+            if (!this.newHolder.isOpen()) {
+                return true;
+            }
+            return this.wasAccessibleSinceLastSave() ? this.newHolder.isQuiet() : !this.newHolder.isBusy();
+        }
     }
 
     /**

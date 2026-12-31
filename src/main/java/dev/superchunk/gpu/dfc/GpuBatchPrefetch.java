@@ -108,8 +108,8 @@ public final class GpuBatchPrefetch {
                 return null;
             }
 
-            // Peek the NoiseChunk created at the biomes stage (no create). Null when
-            // biomes were loaded from disk — then there is nothing to prefetch.
+            // Peek the NoiseChunk created at the biomes stage (no create). Null when biomes were
+            // loaded from disk and the caller did not make one (EarlyNoiseChunk): nothing to prefetch.
             NoiseChunk nc;
             try {
                 nc = ((IChunkAccessNoiseChunk) chunk).superchunk$getNoiseChunk();

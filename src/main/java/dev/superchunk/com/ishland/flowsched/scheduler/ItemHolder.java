@@ -84,6 +84,12 @@ public class ItemHolder<K, V, Ctx, UserData> {
     private volatile int scheduledDirty = 0; // meant to be used as a boolean
     /** SuperChunk: upgrades and downgrades subscribed and not finished ({@link #subscribeOp}); above zero the item is busy. */
     private volatile int actionsInFlight = 0;
+    /** SuperChunk: work given to {@link #submitOp} (a save, say) and not finished. */
+    private volatile int submittedOps = 0;
+    private static final AtomicIntegerFieldUpdater<ItemHolder> SUBMITTED_OPS_UPDATER =
+            AtomicIntegerFieldUpdater.newUpdater(ItemHolder.class, "submittedOps");
+    /** SuperChunk: what {@link #getQuietFuture} handed out and nothing has completed yet, else null. */
+    private final AtomicReference<CompletableFuture<Void>> quietFuture = new AtomicReference<>();
     private final OneTaskAtATimeExecutor criticalSectionExecutor;
     private final Scheduler criticalSectionScheduler;
     private final Object2ReferenceLinkedOpenHashMap<K, DependencyInfo> dependencyInfos = new Object2ReferenceLinkedOpenHashMap<>() {
@@ -115,8 +121,11 @@ public class ItemHolder<K, V, Ctx, UserData> {
     /** Counts the cleanups that gave a slot ticket back; {@link #dependencyView} is from the current one. */
     private int slotEpoch;
     private Object dependencyView;
-    /** The wait of the upgrade in flight while some dependency it counts on is pending, else null. */
-    private DependencyWait dependencyWait;
+    /**
+     * The wait of the upgrade in flight while some dependency it counts on is pending, else null.
+     * Written under the dependency lock; volatile for {@link #isQuiet}, which reads it without.
+     */
+    private volatile DependencyWait dependencyWait;
 
     /** SuperChunk: an upgrade waiting for its dependencies. Fields are guarded by the item's dependency lock. */
     static final class DependencyWait {
@@ -328,8 +337,13 @@ public class ItemHolder<K, V, Ctx, UserData> {
         assertOpen();
 //        this.opFuture.set(opFuture.get().thenCombine(op, (a, b) -> null).handle((o, throwable) -> null));
 //        this.opFuture.getAndUpdate(future -> future.thenCombine(op, (a, b) -> null).handle((o, throwable) -> null));
+        SUBMITTED_OPS_UPDATER.incrementAndGet(this);
         this.busyRefCounter.incrementRefCount();
-        op.whenComplete((unused, throwable) -> this.busyRefCounter.decrementRefCount());
+        op.whenComplete((unused, throwable) -> {
+            SUBMITTED_OPS_UPDATER.decrementAndGet(this);
+            this.busyRefCounter.decrementRefCount();
+            this.completeQuietFuture(); // the item may be waiting for its dependencies meanwhile
+        });
     }
 
     public void subscribeOp(Completable op) {
@@ -371,6 +385,50 @@ public class ItemHolder<K, V, Ctx, UserData> {
         CompletableFuture<Void> future = new CompletableFuture<>();
         this.busyRefCounter.addListener(() -> future.complete(null));
         return future;
+    }
+
+    /**
+     * SuperChunk: whether nothing works on this item: it is idle, or all it does is wait for the
+     * dependencies of its next upgrade. {@link #isBusy} is true for the whole of such a wait, and
+     * next to a broken item the wait has no end (see {@link StatusAdvancingScheduler#findBrokenBlocker}),
+     * so what only needs the item left alone, as a save does, must ask this instead.
+     */
+    public boolean isQuiet() {
+        return !this.busyRefCounter.isBusy() || (this.dependencyWait != null && this.submittedOps == 0);
+    }
+
+    /**
+     * SuperChunk: completes when this item is {@link #isQuiet() quiet}. It is done already, and the
+     * same instance every time, while the item is quiet; otherwise every caller shares one future.
+     */
+    public CompletableFuture<Void> getQuietFuture() { // best-effort
+        assertOpen();
+        if (this.isQuiet()) {
+            return COMPLETED_VOID_FUTURE;
+        }
+        CompletableFuture<Void> future = this.quietFuture.get();
+        while (future == null) {
+            final CompletableFuture<Void> created = new CompletableFuture<>();
+            if (this.quietFuture.compareAndSet(null, created)) {
+                this.busyRefCounter.addListener(this::completeQuietFuture);
+                future = created;
+            } else {
+                future = this.quietFuture.get();
+            }
+        }
+        // the item may have turned quiet before the future was there to be found
+        this.completeQuietFuture();
+        return future;
+    }
+
+    /** Called wherever the item may have turned quiet, holding none of its locks. */
+    private void completeQuietFuture() {
+        if (this.quietFuture.get() != null && this.isQuiet()) {
+            final CompletableFuture<Void> future = this.quietFuture.getAndSet(null);
+            if (future != null) {
+                future.complete(null);
+            }
+        }
     }
 
     public void submitOpListener(Runnable runnable) {
@@ -832,6 +890,9 @@ public class ItemHolder<K, V, Ctx, UserData> {
             if (wait != null) {
                 synchronized (this.dependencyInfos) {
                     wait.remaining = size;
+                    if (!wait.ended) {
+                        this.dependencyWait = wait;
+                    }
                 }
                 callback = () -> this.dependencySatisfied(wait);
             } else {
@@ -841,6 +902,7 @@ public class ItemHolder<K, V, Ctx, UserData> {
                 Assertions.assertTrue(!dependency.key().equals(this.key));
                 this.addDependencyTicket(scheduler, dependency.key(), dependency.status(), callback);
             }
+            this.completeQuietFuture();
             return;
         }
         if (dev.superchunk.diag.SchedStats.ENABLED) dev.superchunk.diag.SchedStats.add(dev.superchunk.diag.SchedStats.DEP_ADD, size);
@@ -898,6 +960,8 @@ public class ItemHolder<K, V, Ctx, UserData> {
         }
         if (complete != null) {
             complete.run();
+        } else if (wait != null) {
+            this.completeQuietFuture();
         }
     }
 
@@ -909,6 +973,9 @@ public class ItemHolder<K, V, Ctx, UserData> {
                 return;
             }
             wait.ended = true;
+            if (this.dependencyWait == wait) {
+                this.dependencyWait = null;
+            }
             complete = wait.onAllSatisfied;
         }
         complete.run();

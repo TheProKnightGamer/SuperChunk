@@ -235,6 +235,8 @@ public class VanillaWorldGenerationDelegate extends NewChunkStatus {
             // from the batched grid). Flag OFF / not-ready -> genStep is returned
             // verbatim, i.e. byte-for-byte today's behavior. Never throws, never hangs.
             if (this.status == ChunkStatus.NOISE && dev.superchunk.gpu.dfc.ChunkGridCache.isBatchEnabled()) {
+                dev.superchunk.gpu.dfc.EarlyNoiseChunk.create(chunkGenerationContext.level(), chunkGenerationContext.generator(),
+                        step, context.chunks(), chunk);
                 return dev.superchunk.gpu.dfc.GpuBatchPrefetch.wrapNoise(chunk, genStep);
             }
             return genStep;

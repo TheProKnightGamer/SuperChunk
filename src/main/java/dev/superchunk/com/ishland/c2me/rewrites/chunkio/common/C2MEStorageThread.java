@@ -481,7 +481,10 @@ public class C2MEStorageThread implements Runnable {
                     .distinct()
                     .toArray(CompletableFuture[]::new));
             while (!allFuture.isDone()) {
-                handleTasks();
+                if (!handleTasks()) {
+                    // SuperChunk: the workers are compressing; this spun a whole core per storage meanwhile
+                    LockSupport.parkNanos("Waiting for chunk writes", 50_000);
+                }
             }
             runWriteFutureGC();
         }
@@ -572,6 +575,21 @@ public class C2MEStorageThread implements Runnable {
                 this.cache.remove(pos);
             }
         } else {
+            scheduleWrite(pos, nbt, 0);
+        }
+    }
+
+    /**
+     * SuperChunk: a write whose serialize step fails is RETRIED (up to {@value #WRITE_RETRIES} times,
+     * 100 ms apart) instead of dropping the chunk. Seen on the Forge port: a rare
+     * ConcurrentModificationException while {@code NbtIo.write} iterates a tag that somebody still
+     * changes for a moment after handing it over. Here the first failure lost the write: the cached
+     * copy went with it, and once the chunk had unloaded so did its changes since the last save.
+     * The log names the storage and the root keys, so what changes the tag can be found.
+     * Upstream left "TODO error retry" here.
+     */
+    private void scheduleWrite(long pos, Either<CompoundTag, byte[]> nbt, int attempt) {
+        {
             RegionFileVersion compressionFormat;
             {
                 final ChunkPos pos1 = new ChunkPos(pos);
@@ -586,6 +604,9 @@ public class C2MEStorageThread implements Runnable {
             RegionFileVersion finalCompressionFormat = compressionFormat;
             final CompletableFuture<Void> future = CompletableFuture.supplyAsync(() -> {
                 try {
+                    if (attempt == 0 && DEBUG_FAIL_FIRST_WRITE_ATTEMPT) {
+                        throw new java.util.ConcurrentModificationException("superchunk.debug.failFirstWriteAttempt");
+                    }
                     final RawByteArrayOutputStream out = new RawByteArrayOutputStream(8096);
                     // TODO [VanillaCopy] RegionFile.ChunkBuffer
                     out.write(0);
@@ -641,8 +662,28 @@ public class C2MEStorageThread implements Runnable {
                 }
             }, this.executor).handleAsync((unused, throwable) -> {
                 if (throwable != null) {
-                    LOGGER.error("Error writing chunk %s".formatted(new ChunkPos(pos)), throwable);
-                    // TODO error retry
+                    if (attempt < WRITE_RETRIES && nbt == this.cache.get(pos)) {
+                        LOGGER.warn("Error writing chunk {} (attempt {}/{}, retrying) — {}; {}",
+                                new ChunkPos(pos), attempt + 1, WRITE_RETRIES + 1,
+                                String.valueOf(throwable.getCause() != null ? throwable.getCause() : throwable),
+                                describeWrite(nbt));
+                        // This attempt's future stays pending until the retry is queued (and the
+                        // retry adds its own to writeFutures first), so flush/close wait for it
+                        // instead of finishing inside the 100 ms gap and dropping the chunk.
+                        final CompletableFuture<Void> retried = new CompletableFuture<>();
+                        CompletableFuture.delayedExecutor(WRITE_RETRY_DELAY_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS, this.executor)
+                                .execute(() -> {
+                                    try {
+                                        if (nbt == this.cache.get(pos)) {
+                                            scheduleWrite(pos, nbt, attempt + 1);
+                                        }
+                                    } finally {
+                                        retried.complete(null);
+                                    }
+                                });
+                        return retried;
+                    }
+                    LOGGER.error("Error writing chunk %s (final, %s)".formatted(new ChunkPos(pos), describeWrite(nbt)), throwable);
                     // The serialize/compress stage threw, so the thenAcceptAsync stage that
                     // normally evicts the cache entry was bypassed. Evict here (still on the
                     // storage thread) so a permanently-failed write does not pin its
@@ -652,10 +693,30 @@ public class C2MEStorageThread implements Runnable {
                         this.cache.remove(pos);
                     }
                 }
-                return null;
-            }, this.executor);
+                return CompletableFuture.<Void>completedFuture(null);
+            }, this.executor).thenCompose(Function.identity());
             this.writeFutures.add(future);
         }
+    }
+
+    private static final int WRITE_RETRIES = 3;
+    /** Retry spacing; the -D exists only to widen the window for tests. */
+    private static final long WRITE_RETRY_DELAY_MILLIS = Long.getLong("superchunk.debug.writeRetryDelayMillis", 100L);
+    /**
+     * Debug only: fail every write's first serialize attempt, as the rare serializer CME does, to
+     * exercise the retry path (and its interaction with flush/close at shutdown) on demand.
+     */
+    private static final boolean DEBUG_FAIL_FIRST_WRITE_ATTEMPT = Boolean.getBoolean("superchunk.debug.failFirstWriteAttempt");
+
+    /** Best-effort race diagnostic: which storage this is + the root keys of the tag being written. */
+    private String describeWrite(Either<CompoundTag, byte[]> nbt) {
+        String keys;
+        try {
+            keys = nbt.left().map(t -> String.join(",", t.getAllKeys())).orElse("<pre-serialized bytes>");
+        } catch (Throwable concurrent) {
+            keys = "<root keys unreadable — tag still mutating: " + concurrent + ">";
+        }
+        return "storage=" + this.storage.info() + " rootKeys=[" + keys + "]";
     }
 
 }
