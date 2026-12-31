@@ -31,6 +31,8 @@ public final class SchedulerRegressionTest {
         checkBrokenHolderFutures();
         checkBrokenSchedulerFutures();
         checkBrokenDependencyBlocker();
+        checkQuietWhileWaiting(false);
+        checkQuietWhileWaiting(true);
         checkSerialExecutor();
         checkWorkerLocks();
         checkDeferredReleasesAndFailures();
@@ -267,6 +269,31 @@ public final class SchedulerRegressionTest {
     }
 
     /** Like {@link Status}, but status 5 of item 1 needs item 2 at status 4, and of item 3 item 1 at 6. */
+    /** Item 1's step to 4 waits for a gate, and its step to 5 for item 2 at 4 (checkQuietWhileWaiting). */
+    private record QuietStatus(int ordinal) implements ItemStatus<Integer, Object, Object> {
+        private static final QuietStatus[] ALL = new QuietStatus[16];
+        static {
+            for (int i = 0; i < ALL.length; i++) ALL[i] = new QuietStatus(i);
+        }
+        private static volatile Completable stepToFour;
+        private static volatile boolean slots;
+        @Override public QuietStatus[] getAllStatuses() { return ALL; }
+        @Override public Completable upgradeToThis(Object context, Cancellable cancellable) {
+            final Completable gate = stepToFour;
+            return this.ordinal == 4 && gate != null ? gate : Completable.complete();
+        }
+        @Override public Completable postUpgradeToThis(Object context) { return Completable.complete(); }
+        @Override public Completable preDowngradeFromThis(Object context, Cancellable cancellable) { return Completable.complete(); }
+        @Override public Completable downgradeFromThis(Object context, Cancellable cancellable) { return Completable.complete(); }
+        @SuppressWarnings("unchecked")
+        @Override public KeyStatusPair<Integer, Object, Object>[] getDependencies(ItemHolder<Integer, Object, Object, ?> holder) {
+            if (this.ordinal == 5 && holder.getKey() == 1) {
+                return new KeyStatusPair[]{slots ? new KeyStatusPair<>(2, ALL[4], 4) : new KeyStatusPair<>(2, ALL[4])};
+            }
+            return EMPTY_DEPENDENCIES;
+        }
+    }
+
     private record DepStatus(int ordinal) implements ItemStatus<Integer, Object, Object> {
         private static final DepStatus[] ALL = new DepStatus[16];
         static {
@@ -303,6 +330,78 @@ public final class SchedulerRegressionTest {
             require(failure.getCause() == ItemHolder.UNLOADED_EXCEPTION,
                     "broken holder did not expose the canonical unloaded exception");
         }
+    }
+
+    /**
+     * A save asks isQuiet / getQuietFuture: an item is quiet when idle, and when all it does is wait
+     * for its dependencies, which next to a broken item is for good (/save-all flush hung on it).
+     * It is not while a step or a submitted op runs, and a future taken then must complete when the
+     * item turns quiet, whether it goes idle or into such a wait. Item 1 needs item 2 at 4 to reach 5.
+     */
+    private static void checkQuietWhileWaiting(boolean slots) {
+        ArrayDeque<Runnable> work = new ArrayDeque<>();
+        io.reactivex.rxjava3.subjects.CompletableSubject step = io.reactivex.rxjava3.subjects.CompletableSubject.create();
+        QuietStatus.stepToFour = step;
+        QuietStatus.slots = slots;
+        StatusAdvancingScheduler<Integer, Object, Object, Object> scheduler = new StatusAdvancingScheduler<>() {
+            @Override protected Executor getBackgroundExecutor() { return work::addLast; }
+            @Override protected QuietStatus getUnloadedStatus() { return QuietStatus.ALL[0]; }
+            @Override protected int dependencySlotCount() { return 7; }
+            @Override protected int dependencySlot(Integer item, Integer dependency) {
+                int slot = dependency - item + 3;
+                return slot >= 0 && slot < 7 ? slot : -1;
+            }
+            @Override protected Integer dependencyKey(Integer item, int slot) { return item + slot - 3; }
+            @Override protected int oppositeDependencySlot(int slot) { return 6 - slot; }
+            @Override protected Object makeContext(ItemHolder<Integer, Object, Object, Object> holder,
+                    ItemStatus<Integer, Object, Object> nextStatus,
+                    KeyStatusPair<Integer, Object, Object>[] dependencies, boolean isUpgrade) {
+                if (holder.getKey() == 2 && nextStatus == QuietStatus.ALL[4]) throw new RuntimeException("intentional item-2 upgrade failure");
+                return new Object();
+            }
+            @Override protected ExceptionHandlingAction handleTransactionException(
+                    ItemHolder<Integer, Object, Object, Object> holder,
+                    ItemStatus<Integer, Object, Object> nextStatus, boolean isUpgrade, Throwable throwable) {
+                return ExceptionHandlingAction.MARK_BROKEN;
+            }
+        };
+        String mode = slots ? " (slots)" : " (keys)";
+        ItemHolder<Integer, Object, Object, Object> item = scheduler.addTicket(1, QuietStatus.ALL[7], () -> { });
+        drain(work);
+        require(item.getStatus() == QuietStatus.ALL[3], "test premise: item 1 is in its step to 4" + mode);
+        require(item.isBusy() && !item.isQuiet(), "an item in a step is quiet" + mode);
+        CompletableFuture<Void> whileRunning = item.getQuietFuture();
+        require(!whileRunning.isDone(), "the future of an item in a step is done" + mode);
+        require(item.getQuietFuture() == whileRunning, "two callers got two futures" + mode);
+
+        step.onComplete();
+        drain(work);
+        require(item.getStatus() == QuietStatus.ALL[4], "test premise: item 1 waits for item 2" + mode);
+        require(scheduler.findBrokenBlocker(1, QuietStatus.ALL[7], 64) == 2, "test premise: item 2 is broken" + mode);
+        require(item.isBusy() && !item.getOpFuture().isDone(), "test premise: the wait counts as busy" + mode);
+        require(item.isQuiet(), "an item that only waits is not quiet" + mode);
+        require(whileRunning.isDone(), "a future taken during the step did not complete" + mode);
+        require(item.getQuietFuture().isDone(), "the future of a waiting item is not done" + mode);
+        require(item.getQuietFuture() == item.getQuietFuture(), "a waiting item's future is not stable" + mode);
+
+        CompletableFuture<Void> op = new CompletableFuture<>();
+        item.submitOp(op);
+        require(!item.isQuiet(), "an item with an op running is quiet" + mode);
+        CompletableFuture<Void> whileOp = item.getQuietFuture();
+        require(!whileOp.isDone(), "the future of an item with an op running is done" + mode);
+        op.complete(null);
+        require(item.isQuiet() && whileOp.isDone(), "the end of the op did not make the waiting item quiet" + mode);
+
+        scheduler.removeTicket(1, QuietStatus.ALL[7]);
+        drain(work);
+        require(!item.isOpen() || !item.isBusy() && item.isQuiet(), "a cancelled wait left the item busy" + mode);
+        ItemHolder<Integer, Object, Object, Object> healthy = scheduler.addTicket(5, QuietStatus.ALL[7], () -> { });
+        CompletableFuture<Void> untilIdle = healthy.getQuietFuture();
+        drain(work);
+        require(healthy.getStatus() == QuietStatus.ALL[7] && !healthy.isBusy(), "test premise: item 5 is idle" + mode);
+        require(untilIdle.isDone() && healthy.isQuiet(), "an idle item is not quiet" + mode);
+        QuietStatus.stepToFour = null;
+        QuietStatus.slots = false;
     }
 
     private static void checkSerialExecutor() throws Exception {

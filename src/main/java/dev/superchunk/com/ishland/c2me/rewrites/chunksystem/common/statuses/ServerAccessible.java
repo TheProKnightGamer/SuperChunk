@@ -36,7 +36,8 @@ public class ServerAccessible extends NewChunkStatus {
 
     @Override
     public Completable upgradeToThis(ChunkLoadingContext context, Cancellable cancellable) {
-        final ChunkAccess chunk = context.holder().getItem().get().chunk();
+        final ChunkState stateBefore = context.holder().getItem().get();
+        final ChunkAccess chunk = stateBefore.chunk();
         Preconditions.checkState(chunk instanceof ProtoChunk, "ChunkAccess must be a proto chunk");
         ProtoChunk protoChunk = (ProtoChunk) chunk;
 
@@ -59,6 +60,9 @@ public class ServerAccessible extends NewChunkStatus {
                             try {
                                 vanillaHolder.currentlyLoading = worldChunk;
                                 worldChunk.runPostLoad();
+                            } catch (Throwable t) {
+                                restoreAfterFailedPostLoad(context, stateBefore, worldChunk);
+                                throw t;
                             } finally {
                                 vanillaHolder.currentlyLoading = null;
                             }
@@ -89,6 +93,19 @@ public class ServerAccessible extends NewChunkStatus {
     @Override
     public Completable postUpgradeToThis(ChunkLoadingContext context) {
         return Completable.complete();
+    }
+
+    /**
+     * SuperChunk: a chunk whose post-load step threw is missing the block entities the step had not
+     * attached yet: a mod's block entity that throws in setLevel or clearRemoved ends it, and every
+     * later one in the chunk stays packed. The item says FULL by then, which is what the unload and
+     * the flush go by ({@code ReadFromDisk.downgradeFromThis}, {@code TheChunkSystem
+     * .saveFullChunksOutsideHolderMap}), so they wrote the chunk without them over the good copy and
+     * emptied its containers for good. Put back what was there: below FULL neither saves it.
+     */
+    private static void restoreAfterFailedPostLoad(ChunkLoadingContext context, ChunkState stateBefore, LevelChunk worldChunk) {
+        worldChunk.setFullStatus(null);
+        context.holder().getItem().set(stateBefore);
     }
 
     private static LevelChunk toFullChunk(ProtoChunk protoChunk, ServerLevel serverWorld) {
