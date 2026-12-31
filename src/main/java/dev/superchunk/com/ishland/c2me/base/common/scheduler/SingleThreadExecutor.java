@@ -16,6 +16,8 @@ public class SingleThreadExecutor extends Thread implements Executor {
     public final Queue<Runnable> queue = PlatformDependent.newMpscQueue();
     private final AtomicBoolean shutdown = new AtomicBoolean(false);
     private final Object sync = new Object();
+    /** SuperChunk: how long an idle thread polls before sleeping ({@code -Dsuperchunk.schedulerSpinMicros}, default 2000). */
+    private static final long SPIN_NANOS = 1000L * Long.getLong("superchunk.schedulerSpinMicros", 2_000L);
 
     @Override
     public void run() {
@@ -31,9 +33,12 @@ public class SingleThreadExecutor extends Thread implements Executor {
             // attempt to spin-wait before sleeping
             if (!pollTasks()) {
                 Thread.interrupted(); // clear interrupt flag
-                for (int i = 0; i < 5000; i ++) {
+                // SuperChunk: bounded by time (was 5000 parks: ~0.3 s with timer slack, ~16k wake-ups a
+                // second after every burst), as in C2MEStorageThread. execute() wakes us through sync.
+                final long spinUntil = System.nanoTime() + SPIN_NANOS;
+                while (System.nanoTime() - spinUntil < 0L) {
                     if (pollTasks()) continue main_loop;
-                    LockSupport.parkNanos("Spin-waiting for tasks", 10_000); // 100us
+                    LockSupport.parkNanos("Spin-waiting for tasks", 10_000);
                 }
             }
 
